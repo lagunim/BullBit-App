@@ -100,7 +100,7 @@ describe('Consumo y diario', () => {
     get().completeHabit('b');
     expect(get().activeEffects).toEqual(effects);
     get()[method]('a', minutes);
-    expect(get().history[getTodayKey()].a).toBe(status);
+    expect(get().history[getTodayKey()].a).toMatchObject({ status, minutes });
     expect(get().activeEffects).toEqual([]);
     get().completeHabit('a');
     expect(get().lifetimePoints).toBe(20 + Math.round(minutes * 3 * 4.5) + 30);
@@ -148,6 +148,9 @@ describe('Consumo y diario', () => {
     expect(get().activeEffects).not.toContainEqual(expired);
     expect(get().activeEffects[0]).toMatchObject({ points: 85, habitIds: ['a', 'b'] });
     expect(get().lifetimePoints).toBe(85);
-    expect(get().history[getTodayKey()]).toEqual({ a: 'over', b: 'completed' });
+    expect(get().history[getTodayKey()]).toEqual({
+      a: { status: 'over', minutes: 15 },
+      b: { status: 'completed', minutes: 10 },
+    });
   });
 });

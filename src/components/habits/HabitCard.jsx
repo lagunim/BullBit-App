@@ -14,7 +14,7 @@
  * @returns {JSX.Element} Tarjeta visual del hábito
  */
 import useGameStore from '../../store/gameStore.js';
-import { getTodayKey, isHabitExpired, getWeekCompletions, PERIODICITY_LABELS } from '../../utils/gameLogic.js';
+import { getTodayKey, isHabitExpired, getWeekCompletions, PERIODICITY_LABELS, getHistoryStatus, isValidHistoryEntry } from '../../utils/gameLogic.js';
 import MultiplierIcons, { useHasActiveMultiplierEffect, useEffectiveMultiplier } from '../progress/MultiplierIcons.jsx';
 
 function parseCustomDays(customDays) {
@@ -62,9 +62,9 @@ export default function HabitCard({ habit, onEdit, isAvailableToday = true }) {
   const currentStreak = habit.streak ?? 0;
   
   // Obtiene el estado del hábito para el día de hoy desde el historial
-  const todayStatus = history[today]?.[habit.id];
+  const todayStatus = getHistoryStatus(history[today]?.[habit.id]);
   // Determina si el hábito está marcado como hecho (completo, parcial o extra)
-  const isDone = todayStatus === 'completed' || todayStatus === 'partial' || todayStatus === 'over';
+  const isDone = isValidHistoryEntry(history[today]?.[habit.id]);
   // Determina si el hábito está fallado
   const isFailed = todayStatus === 'failed';
   // El hábito está "determinado" si tiene cualquier estado (hecho o fallado)

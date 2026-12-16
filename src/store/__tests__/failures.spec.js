@@ -66,7 +66,7 @@ describe('Fallos y protecciones', () => {
     start([habit()], effects);
     state().failHabit('a');
     expect(state().habits[0]).toMatchObject({ multiplier: 2, streak: 0, bestStreak: 6 });
-    expect(state().history['2026-12-14'].a).toBe('failed');
+    expect(state().history['2026-12-14'].a).toMatchObject({ status: 'failed' });
     expect(state().activeEffects).toEqual(effects);
     reload();
     for (const [day, multiplier] of [[17, 2], [18, 1.8], [19, 1.6], [21, 1.4], [22, 1]]) {
@@ -105,7 +105,7 @@ describe('Fallos y protecciones', () => {
     state()._processExpiredHabits();
     expect(state().activeEffects).toEqual([shield('b'), mark]);
     expect(state().history).toEqual(baseline.history);
-    expect(state().history[date].a).toBe('failed');
+    expect(state().history[date].a).toMatchObject({ status: 'failed' });
     expect(state().globalStreak).toBe(baseline.globalStreak);
     expect(state().habits[0]).toMatchObject({ streak: 0, multiplier: 2 });
   });

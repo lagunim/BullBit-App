@@ -110,6 +110,48 @@ export function getTodayKey() {
 }
 
 /**
+ * Normaliza una entrada del historial (string legado u objeto { status, minutes }).
+ * @param {string|{status?: string, minutes?: number|null}|null|undefined} entry
+ * @returns {string|null}
+ */
+export function getHistoryStatus(entry) {
+  if (entry == null) return null;
+  if (typeof entry === 'string') return entry;
+  return entry.status ?? null;
+}
+
+/** @param {string|null|undefined} status */
+export function isValidHabitStatus(status) {
+  return status === 'completed' || status === 'partial' || status === 'over';
+}
+
+/** @param {string|{status?: string}|null|undefined} entry */
+export function isValidHistoryEntry(entry) {
+  return isValidHabitStatus(getHistoryStatus(entry));
+}
+
+/**
+ * Minutos reales del registro. Si no hay minutos persistidos, usa la base del hábito
+ * (o 15 como tope de legado para parciales antiguos).
+ */
+export function getHistoryMinutes(entry, habit) {
+  const status = getHistoryStatus(entry);
+  if (!isValidHabitStatus(status)) return 0;
+  if (entry && typeof entry === 'object' && Number.isFinite(entry.minutes) && entry.minutes > 0) {
+    return entry.minutes;
+  }
+  if (status === 'partial') return Math.min(15, habit?.minutes ?? 15);
+  return habit?.minutes ?? 0;
+}
+
+/** Crea una entrada de historial con estado y minutos opcionales. */
+export function makeHistoryEntry(status, minutes = null) {
+  if (status === 'failed') return { status: 'failed', minutes: null };
+  const value = Number.isFinite(minutes) && minutes > 0 ? minutes : null;
+  return { status, minutes: value };
+}
+
+/**
  * Obtiene la fecha de ayer en formato YYYY-MM-DD.
  * Útil para comparaciones y cálculos de rachas.
  * 
@@ -339,7 +381,7 @@ export function isHabitExpired(habit, today, history) {
   }
 
   // Daily and custom: original logic
-  const todayStatus = history[today]?.[habit.id];
+  const todayStatus = getHistoryStatus(history[today]?.[habit.id]);
   if (todayStatus) return false;
 
   if (!isHabitDueOnDate(habit, today, history)) return false;
@@ -591,7 +633,7 @@ export function getHabitRecentHistory(habitId, history, days = 14) {
   for (let i = days - 1; i >= 0; i--) {
     const key = getDateKey(i);
     const dayData = history[key] ?? {};
-    result.push({ date: key, status: dayData[habitId] ?? 'none' });
+    result.push({ date: key, status: getHistoryStatus(dayData[habitId]) ?? 'none' });
   }
   return result;
 }
@@ -620,9 +662,6 @@ export function calcGlobalStreak(habits, history) {
   // Antes de esta fecha no recalculamos con la nueva semántica.
   const STREAK_POLICY_START_DATE = '2026-03-09';
 
-  const isCompletedStatus = (status) =>
-    status === 'completed' || status === 'partial' || status === 'over';
-
   const isSameOrAfter = (dateA, dateB) => dateA >= dateB;
 
   const isHabitActiveOnDate = (habit, dateKey) => {
@@ -648,12 +687,12 @@ export function calcGlobalStreak(habits, history) {
     if (activeHabits.length === 0) continue;
 
     // Regla principal: si existe cualquier fallo en hábitos activos, corta racha.
-    const hasFailed = activeHabits.some(h => day[h.id] === 'failed');
+    const hasFailed = activeHabits.some(h => getHistoryStatus(day[h.id]) === 'failed');
     if (hasFailed) break;
 
     // Para hábitos diarios/custom due ese día, sí exigimos completación explícita.
     const strictDueHabits = activeHabits.filter(h => requiresDailyCompletion(h, key, history));
-    const allStrictDueCompleted = strictDueHabits.every(h => isCompletedStatus(day[h.id]));
+    const allStrictDueCompleted = strictDueHabits.every(h => isValidHistoryEntry(day[h.id]));
     if (!allStrictDueCompleted) break;
 
     streak++;
@@ -730,13 +769,8 @@ export function getMonthEnd(dateStr) {
 export function isHabitCompletedThisPeriod(habit, dateStr, history) {
   if (!history || Object.keys(history).length === 0) return false;
 
-  const date = new Date(dateStr + 'T12:00:00');
-  const isCompletedStatus = (status) =>
-    status === 'completed' || status === 'partial' || status === 'over';
-
   if (habit.periodicity === 'weekly') {
     const weekStart = getWeekStart(dateStr);
-    const weekEnd = getWeekEnd(dateStr);
     const weekStartDate = new Date(weekStart + 'T12:00:00');
 
     // Buscar cualquier completación en la semana
@@ -745,7 +779,7 @@ export function isHabitCompletedThisPeriod(habit, dateStr, history) {
       currentDate.setDate(weekStartDate.getDate() + i);
       const dateKey = formatDateKey(currentDate);
       const dayData = history[dateKey] ?? {};
-      if (isCompletedStatus(dayData[habit.id])) {
+      if (isValidHistoryEntry(dayData[habit.id])) {
         return true;
       }
     }
@@ -767,7 +801,7 @@ export function isHabitCompletedThisPeriod(habit, dateStr, history) {
       currentDate.setDate(startDate.getDate() + i);
       const dateKey = formatDateKey(currentDate);
       const dayData = history[dateKey] ?? {};
-      if (isCompletedStatus(dayData[habit.id])) {
+      if (isValidHistoryEntry(dayData[habit.id])) {
         return true;
       }
     }
@@ -790,9 +824,6 @@ export function getWeekCompletions(habitId, history, dateStr) {
   const weekStart = getWeekStart(dateStr);
   const weekStartDate = new Date(weekStart + 'T12:00:00');
 
-  const isCompletedStatus = (status) =>
-    status === 'completed' || status === 'partial' || status === 'over';
-
   let completions = 0;
   // Contar de lunes a domingo
   for (let i = 0; i < 7; i++) {
@@ -800,9 +831,8 @@ export function getWeekCompletions(habitId, history, dateStr) {
     currentDate.setDate(weekStartDate.getDate() + i);
     const dateKey = formatDateKey(currentDate);
     const dayData = history[dateKey] ?? {};
-    const status = dayData[habitId];
 
-    if (isCompletedStatus(status)) {
+    if (isValidHistoryEntry(dayData[habitId])) {
       completions++;
     }
   }
@@ -822,28 +852,25 @@ export function getHabitStreak(habit, history) {
   let streak = 0;
   const today = getTodayKey();
 
-  const isCompletedStatus = (status) =>
-    status === 'completed' || status === 'partial' || status === 'over';
-
   // Si hoy ya se falló, la racha es 0
-  if (history[today]?.[habit.id] === 'failed') return 0;
+  if (getHistoryStatus(history[today]?.[habit.id]) === 'failed') return 0;
 
   // Si hoy se completó, empezamos en 1
-  if (isCompletedStatus(history[today]?.[habit.id])) {
+  if (isValidHistoryEntry(history[today]?.[habit.id])) {
     streak = 1;
   }
 
   // Contar hacia atrás desde ayer
   for (let i = 1; i <= 365; i++) {
     const dateKey = getDateKey(i);
-    const status = history[dateKey]?.[habit.id];
+    const entry = history[dateKey]?.[habit.id];
 
     // Si el hábito no era debido ese día, saltamos el día sin romper la racha
     if (!isHabitDueOnDate(habit, dateKey, history)) {
       continue;
     }
 
-    if (isCompletedStatus(status)) {
+    if (isValidHistoryEntry(entry)) {
       streak++;
     } else {
       // Si era debido y no se completó (o se falló), se rompe la racha

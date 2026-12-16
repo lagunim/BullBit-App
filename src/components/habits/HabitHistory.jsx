@@ -13,7 +13,7 @@
 import { useState } from 'react';
 import { createPortal } from 'react-dom';
 import useGameStore from '../../store/gameStore.js';
-import { getDateKey } from '../../utils/gameLogic.js';
+import { getDateKey, getHistoryStatus } from '../../utils/gameLogic.js';
 import EditHabitModal from './EditHabitModal.jsx';
 
 /**
@@ -62,7 +62,7 @@ export default function HabitHistory() {
     let firstKey = null;
     for (const dateKey of Object.keys(history)) {
       const day = history[dateKey];
-      if (day && day[habit.id]) {
+      if (day && getHistoryStatus(day[habit.id])) {
         if (!firstKey || dateKey < firstKey) {
           firstKey = dateKey;
         }
@@ -75,7 +75,7 @@ export default function HabitHistory() {
   // Maneja casos especiales: antes de creación, futuro, hábitos semanales
   const deriveStatus = (date, habit) => {
     const habitId = habit.id;
-    const rawStatus = history[date]?.[habitId] ?? 'none';
+    const rawStatus = getHistoryStatus(history[date]?.[habitId]) ?? 'none';
     const isToday = date === todayKey;
     const isFuture = date > todayKey;
     const createdKey = getCreatedKey(habit);

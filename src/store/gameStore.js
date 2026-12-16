@@ -22,6 +22,9 @@ import {
   hasDynamicMultiplierCap,
   applyFusionDecay,
   formatDateKey,
+  getHistoryStatus,
+  isValidHistoryEntry,
+  makeHistoryEntry,
 } from '../utils/gameLogic.js';
 import { DEFAULT_HABIT_THEME, HABIT_THEME_BY_ID, attachThemeToHabit } from '../data/habitThemes.js';
 import { assignStoryForJourney, assignStoryForEpicAchievement, assignStoryForLegendaryAchievement, getStoryById } from '../data/stories.js';
@@ -317,7 +320,7 @@ const useGameStore = create(
     level: 0,
     points: 0,
     lifetimePoints: 0,
-    history: {},          // { 'YYYY-MM-DD': { [habitId]: 'completed' | 'failed' | 'partial' | 'over' | 'skipped' } }
+    history: {},          // { 'YYYY-MM-DD': { [habitId]: { status, minutes } } } (también acepta string legado)
     globalStreak: 0,
     lastWeeklyProcessDate: null, // Track when weekly habits were last processed
 
@@ -613,9 +616,9 @@ const useGameStore = create(
       const habit = state.habits.find(h => h.id === habitId);
       if (!habit) return;
       if (!isHabitDueOnDate(habit, today, state.history)) return;
-      const todayStatus = state.history[today]?.[habitId];
+      const todayStatus = getHistoryStatus(state.history[today]?.[habitId]);
       if (todayStatus === 'failed') return;
-      const isRepeatCompletion = todayStatus === 'completed' || todayStatus === 'partial' || todayStatus === 'over';
+      const isRepeatCompletion = isValidHistoryEntry(state.history[today]?.[habitId]);
 
       const minutes = status === 'completed' ? habit.minutes : minutesDone;
       if (!Number.isFinite(minutes) || minutes <= 0) return;
@@ -624,9 +627,10 @@ const useGameStore = create(
         habit, state.activeEffects, minutes, streak
       );
       const newLifetime = state.lifetimePoints + earned;
+      const historyEntry = makeHistoryEntry(status, minutes);
       const newHistory = {
         ...state.history,
-        [today]: { ...(state.history[today] ?? {}), [habitId]: status },
+        [today]: { ...(state.history[today] ?? {}), [habitId]: historyEntry },
       };
 
       const { finalLevel, finalPoints, rewards: journeyRewards } = resolveJourneyProgress({
@@ -661,7 +665,7 @@ const useGameStore = create(
       if (userId) {
         const updatedHabit = get().habits.find(h => h.id === habitId);
         if (updatedHabit) saveHabit(userId, updatedHabit).catch(() => { });
-        saveHabitEntry(userId, habitId, today, status).catch(() => { });
+        saveHabitEntry(userId, habitId, today, status, minutes).catch(() => { });
         saveProfile(userId, { level: finalLevel, points: finalPoints, lifetimePoints: newLifetime, globalStreak: get().globalStreak, lastWeeklyProcessDate: get().lastWeeklyProcessDate }).catch(() => { });
         if (nextEffects.length !== state.activeEffects.length || nextEffects.some((e, i) => e !== state.activeEffects[i])) {
           saveActiveEffects(userId, nextEffects).catch(() => { });
@@ -705,14 +709,14 @@ const useGameStore = create(
       const result = resolveFailure(habit, state.activeEffects, state._pushNotification);
       set({
         habits: state.habits.map(h => h.id === habitId ? result.habit : h),
-        history: { ...state.history, [today]: { ...state.history[today], [habitId]: 'failed' } },
+        history: { ...state.history, [today]: { ...state.history[today], [habitId]: makeHistoryEntry('failed') } },
         activeEffects: result.effects,
       });
 
       const uid = state._userId;
       if (uid) {
         saveHabit(uid, result.habit).catch(() => {});
-        saveHabitEntry(uid, habitId, today, 'failed').catch(() => {});
+        saveHabitEntry(uid, habitId, today, 'failed', null).catch(() => {});
         if (result.effects !== state.activeEffects) saveActiveEffects(uid, result.effects).catch(() => {});
       }
       const protection = {
@@ -1131,7 +1135,7 @@ const useGameStore = create(
             start = formatDateKey(cursor);
           }
           if (!weekly && !monthly && !isHabitDueOnDate(habit, end, history)) continue;
-          const pending = dates.every(day => !history[day]?.[habit.id]);
+          const pending = dates.every(day => !getHistoryStatus(history[day]?.[habit.id]));
           if (byQuantity || pending || fusion) {
             periods.push({ index, end, dates, pending });
           }
@@ -1147,14 +1151,14 @@ const useGameStore = create(
         let misses = pending ? 1 : 0;
         if (weeklyTimesTarget) {
           const completed = getWeekCompletions(id, history, end);
-          const alreadyFailed = dates.filter(day => history[day]?.[id] === 'failed').length;
+          const alreadyFailed = dates.filter(day => getHistoryStatus(history[day]?.[id]) === 'failed').length;
           misses = weeklyTimesTarget - completed - alreadyFailed;
         }
         if (misses <= 0) continue;
         for (const day of weeklyTimesTarget ? dates : [end]) {
-          if (history[day]?.[id]) continue;
-          history[day] = { ...history[day], [id]: 'failed' };
-          entries.push({ habitId: id, date: day, status: 'failed' });
+          if (getHistoryStatus(history[day]?.[id])) continue;
+          history[day] = { ...history[day], [id]: makeHistoryEntry('failed') };
+          entries.push({ habitId: id, date: day, status: 'failed', minutes: null });
         }
         const failedAt = localCalendarDate(end).setHours(23, 59, 59, 999);
         for (let i = 0; i < misses; i++) {

@@ -1,4 +1,48 @@
-import { getTodayKey } from '../utils/gameLogic.js';
+import {
+  getTodayKey,
+  getHistoryStatus,
+  isValidHistoryEntry,
+  getHistoryMinutes,
+} from '../utils/gameLogic.js';
+
+/** @param {Object} state */
+function dayHistory(state) {
+  return state.history[getTodayKey()] || {};
+}
+
+/** @param {Object} state */
+function countValid(state) {
+  return Object.values(dayHistory(state)).filter(isValidHistoryEntry).length;
+}
+
+/** @param {Object} state */
+function sumDayMinutes(state) {
+  let total = 0;
+  Object.entries(dayHistory(state)).forEach(([habitId, entry]) => {
+    if (!isValidHistoryEntry(entry)) return;
+    const habit = state.habits.find(h => h.id === habitId);
+    total += getHistoryMinutes(entry, habit);
+  });
+  return total;
+}
+
+/** Todos los hábitos con registro válido y sin fallos. */
+function isCleanDay(state) {
+  if (!state.habits.length) return false;
+  const day = dayHistory(state);
+  return state.habits.every(h => isValidHistoryEntry(day[h.id]));
+}
+
+/** @param {Object} state @param {number} minMult */
+function countWithMultiplier(state, minMult) {
+  let count = 0;
+  Object.entries(dayHistory(state)).forEach(([habitId, entry]) => {
+    if (!isValidHistoryEntry(entry)) return;
+    const habit = state.habits.find(h => h.id === habitId);
+    if (habit && habit.multiplier >= minMult) count++;
+  });
+  return count;
+}
 
 /**
  * Lista maestra de desafíos diarios.
@@ -16,75 +60,34 @@ export const DAILY_CHALLENGES = [
     icon: '🎯',
     difficulty: 'medium',
     condition: (state) => {
-      const today = getTodayKey();
-      const dayHistory = state.history[today] || {};
-      // Filtramos el historial de hoy buscando estados de éxito (completado, parcial o excedido)
-      const completed = Object.values(dayHistory).filter(
-        status => status === 'completed' || status === 'partial' || status === 'over'
-      ).length;
+      const completed = countValid(state);
       return { current: completed, target: 3, completed: completed >= 3 };
     },
-    rewards: {
-      points: 150,
-      items: []
-    }
+    rewards: { points: 150, items: [] },
   },
   {
     id: 'double_streak',
-    name: 'Racha Doble',
+    name: 'Dúo ×2',
     description: 'Completa 2 hábitos con multiplicador ≥2.0',
     icon: '⚡',
     difficulty: 'hard',
     condition: (state) => {
-      const today = getTodayKey();
-      const dayHistory = state.history[today] || {};
-      let count = 0;
-
-      Object.entries(dayHistory).forEach(([habitId, status]) => {
-        // Buscamos hábitos con un multiplicador igual o superior a 2.0 que estén completados
-        if (status === 'completed' || status === 'partial' || status === 'over') {
-          const habit = state.habits.find(h => h.id === habitId);
-          if (habit && habit.multiplier >= 2.0) {
-            count++;
-          }
-        }
-      });
-
+      const count = countWithMultiplier(state, 2.0);
       return { current: count, target: 2, completed: count >= 2 };
     },
-    rewards: {
-      points: 220,
-      items: []
-    }
+    rewards: { points: 220, items: [] },
   },
   {
     id: 'marathon',
     name: 'Maratón',
-    description: 'Completa hábitos que sumen ≥60 minutos totales',
+    description: 'Suma al menos 60 minutos reales en hábitos registrados',
     icon: '🏃',
     difficulty: 'medium',
     condition: (state) => {
-      const today = getTodayKey();
-      const dayHistory = state.history[today] || {};
-      let totalMinutes = 0;
-
-      Object.entries(dayHistory).forEach(([habitId, status]) => {
-        if (status === 'completed' || status === 'partial' || status === 'over') {
-          const habit = state.habits.find(h => h.id === habitId);
-          if (habit) {
-            // Lógica de cálculo de tiempo: parcial suma 15 min, el resto el tiempo base del hábito
-            const minutes = status === 'partial' ? 15 : habit.minutes;
-            totalMinutes += minutes;
-          }
-        }
-      });
-
+      const totalMinutes = sumDayMinutes(state);
       return { current: totalMinutes, target: 60, completed: totalMinutes >= 60 };
     },
-    rewards: {
-      points: 180,
-      items: []
-    }
+    rewards: { points: 180, items: [] },
   },
   {
     id: 'perfectionist',
@@ -93,33 +96,10 @@ export const DAILY_CHALLENGES = [
     icon: '✨',
     difficulty: 'hard',
     condition: (state) => {
-      if (state.habits.length === 0) return { current: 0, target: 1, completed: false };
-
-      const today = getTodayKey();
-      const dayHistory = state.history[today] || {};
-
-      const totalHabits = state.habits.length;
-      const completedHabits = state.habits.filter(habit => {
-        const status = dayHistory[habit.id];
-        return status === 'completed' || status === 'partial' || status === 'over';
-      }).length;
-      const failedHabits = state.habits.filter(habit => {
-        return dayHistory[habit.id] === 'failed';
-      }).length;
-
-      const allCompleted = completedHabits === totalHabits;
-      const noFails = failedHabits === 0;
-
-      return {
-        current: allCompleted && noFails ? 1 : 0,
-        target: 1,
-        completed: allCompleted && noFails
-      };
+      const success = isCleanDay(state);
+      return { current: success ? 1 : 0, target: 1, completed: success };
     },
-    rewards: {
-      points: 230,
-      items: []
-    }
+    rewards: { points: 230, items: [] },
   },
   {
     id: 'quick_start',
@@ -128,17 +108,10 @@ export const DAILY_CHALLENGES = [
     icon: '🌱',
     difficulty: 'easy',
     condition: (state) => {
-      const today = getTodayKey();
-      const dayHistory = state.history[today] || {};
-      const completed = Object.values(dayHistory).filter(
-        status => status === 'completed' || status === 'partial' || status === 'over'
-      ).length;
+      const completed = countValid(state);
       return { current: completed, target: 1, completed: completed >= 1 };
     },
-    rewards: {
-      points: 80,
-      items: []
-    }
+    rewards: { points: 80, items: [] },
   },
   {
     id: 'steady_pair',
@@ -147,64 +120,34 @@ export const DAILY_CHALLENGES = [
     icon: '🧩',
     difficulty: 'easy',
     condition: (state) => {
-      const today = getTodayKey();
-      const dayHistory = state.history[today] || {};
-      const completed = Object.values(dayHistory).filter(
-        status => status === 'completed' || status === 'partial' || status === 'over'
-      ).length;
+      const completed = countValid(state);
       return { current: completed, target: 2, completed: completed >= 2 };
     },
-    rewards: {
-      points: 100,
-      items: []
-    }
+    rewards: { points: 100, items: [] },
   },
   {
     id: 'active_half_hour',
     name: 'Media Hora Activa',
-    description: 'Suma al menos 30 minutos en hábitos completados',
+    description: 'Suma al menos 30 minutos reales en hábitos registrados',
     icon: '⏱️',
     difficulty: 'easy',
     condition: (state) => {
-      const today = getTodayKey();
-      const dayHistory = state.history[today] || {};
-      let totalMinutes = 0;
-
-      Object.entries(dayHistory).forEach(([habitId, status]) => {
-        if (status === 'completed' || status === 'partial' || status === 'over') {
-          const habit = state.habits.find(h => h.id === habitId);
-          if (habit) {
-            const minutes = status === 'partial' ? 15 : habit.minutes;
-            totalMinutes += minutes;
-          }
-        }
-      });
-
+      const totalMinutes = sumDayMinutes(state);
       return { current: totalMinutes, target: 30, completed: totalMinutes >= 30 };
     },
-    rewards: {
-      points: 90,
-      items: []
-    }
+    rewards: { points: 90, items: [] },
   },
   {
     id: 'focused_three',
-    name: 'Trío Enfocado',
-    description: 'Completa 3 hábitos en el día',
-    icon: '🎯',
+    name: 'Doble sesión',
+    description: 'Suma al menos 45 minutos reales en hábitos registrados',
+    icon: '⏱️',
     difficulty: 'medium',
     condition: (state) => {
-      const today = getTodayKey();
-      const dayHistory = state.history[today] || {};
-      const completed = Object.values(dayHistory).filter(
-        status => status === 'completed' || status === 'partial' || status === 'over'
-      ).length;
-      return { current: completed, target: 3, completed: completed >= 3 };
+      const totalMinutes = sumDayMinutes(state);
+      return { current: totalMinutes, target: 45, completed: totalMinutes >= 45 };
     },
-    rewards: {
-      points: 160,
-      items: []
-    }
+    rewards: { points: 160, items: [] },
   },
   {
     id: 'rising_multipliers',
@@ -213,53 +156,22 @@ export const DAILY_CHALLENGES = [
     icon: '📈',
     difficulty: 'medium',
     condition: (state) => {
-      const today = getTodayKey();
-      const dayHistory = state.history[today] || {};
-      let count = 0;
-
-      Object.entries(dayHistory).forEach(([habitId, status]) => {
-        if (status === 'completed' || status === 'partial' || status === 'over') {
-          const habit = state.habits.find(h => h.id === habitId);
-          if (habit && habit.multiplier >= 1.6) {
-            count++;
-          }
-        }
-      });
-
+      const count = countWithMultiplier(state, 1.6);
       return { current: count, target: 2, completed: count >= 2 };
     },
-    rewards: {
-      points: 170,
-      items: []
-    }
+    rewards: { points: 170, items: [] },
   },
   {
     id: 'long_session',
     name: 'Sesión Larga',
-    description: 'Suma al menos 75 minutos en hábitos completados',
+    description: 'Suma al menos 75 minutos reales en hábitos registrados',
     icon: '🏋️',
     difficulty: 'medium',
     condition: (state) => {
-      const today = getTodayKey();
-      const dayHistory = state.history[today] || {};
-      let totalMinutes = 0;
-
-      Object.entries(dayHistory).forEach(([habitId, status]) => {
-        if (status === 'completed' || status === 'partial' || status === 'over') {
-          const habit = state.habits.find(h => h.id === habitId);
-          if (habit) {
-            const minutes = status === 'partial' ? 15 : habit.minutes;
-            totalMinutes += minutes;
-          }
-        }
-      });
-
+      const totalMinutes = sumDayMinutes(state);
       return { current: totalMinutes, target: 75, completed: totalMinutes >= 75 };
     },
-    rewards: {
-      points: 180,
-      items: []
-    }
+    rewards: { points: 180, items: [] },
   },
   {
     id: 'five_checkins',
@@ -268,17 +180,10 @@ export const DAILY_CHALLENGES = [
     icon: '✅',
     difficulty: 'medium',
     condition: (state) => {
-      const today = getTodayKey();
-      const dayHistory = state.history[today] || {};
-      const checkIns = Object.values(dayHistory).filter(
-        status => status === 'completed' || status === 'partial' || status === 'over'
-      ).length;
+      const checkIns = countValid(state);
       return { current: checkIns, target: 5, completed: checkIns >= 5 };
     },
-    rewards: {
-      points: 165,
-      items: []
-    }
+    rewards: { points: 165, items: [] },
   },
   {
     id: 'elite_duo',
@@ -287,25 +192,10 @@ export const DAILY_CHALLENGES = [
     icon: '⚔️',
     difficulty: 'hard',
     condition: (state) => {
-      const today = getTodayKey();
-      const dayHistory = state.history[today] || {};
-      let count = 0;
-
-      Object.entries(dayHistory).forEach(([habitId, status]) => {
-        if (status === 'completed' || status === 'partial' || status === 'over') {
-          const habit = state.habits.find(h => h.id === habitId);
-          if (habit && habit.multiplier >= 2.5) {
-            count++;
-          }
-        }
-      });
-
+      const count = countWithMultiplier(state, 2.5);
       return { current: count, target: 2, completed: count >= 2 };
     },
-    rewards: {
-      points: 240,
-      items: []
-    }
+    rewards: { points: 240, items: [] },
   },
   {
     id: 'iron_day',
@@ -315,53 +205,23 @@ export const DAILY_CHALLENGES = [
     difficulty: 'hard',
     condition: (state) => {
       if (state.habits.length === 0) return { current: 0, target: 1, completed: false };
-
-      const today = getTodayKey();
-      const dayHistory = state.history[today] || {};
-      const totalHabits = state.habits.length;
-
-      const fullyCompleted = state.habits.filter(habit => {
-        const status = dayHistory[habit.id];
-        return status === 'over';
-      }).length;
-
-      const failed = state.habits.filter(habit => dayHistory[habit.id] === 'failed').length;
-      const success = fullyCompleted === totalHabits && failed === 0;
-
-      return { current: success ? 1 : 0, target: 1, completed: success };
+      const day = dayHistory(state);
+      const allOver = state.habits.every(habit => getHistoryStatus(day[habit.id]) === 'over');
+      return { current: allOver ? 1 : 0, target: 1, completed: allOver };
     },
-    rewards: {
-      points: 235,
-      items: []
-    }
+    rewards: { points: 235, items: [] },
   },
   {
     id: 'century_push',
     name: 'Empuje del Siglo',
-    description: 'Suma al menos 120 minutos en hábitos completados',
+    description: 'Suma al menos 120 minutos reales en hábitos registrados',
     icon: '🔥',
     difficulty: 'epic',
     condition: (state) => {
-      const today = getTodayKey();
-      const dayHistory = state.history[today] || {};
-      let totalMinutes = 0;
-
-      Object.entries(dayHistory).forEach(([habitId, status]) => {
-        if (status === 'completed' || status === 'partial' || status === 'over') {
-          const habit = state.habits.find(h => h.id === habitId);
-          if (habit) {
-            const minutes = status === 'partial' ? 15 : habit.minutes;
-            totalMinutes += minutes;
-          }
-        }
-      });
-
+      const totalMinutes = sumDayMinutes(state);
       return { current: totalMinutes, target: 120, completed: totalMinutes >= 120 };
     },
-    rewards: {
-      points: 340,
-      items: []
-    }
+    rewards: { points: 340, items: [] },
   },
   {
     id: 'epic_chain',
@@ -370,47 +230,23 @@ export const DAILY_CHALLENGES = [
     icon: '⛓️',
     difficulty: 'epic',
     condition: (state) => {
-      const today = getTodayKey();
-      const dayHistory = state.history[today] || {};
-      let count = 0;
-
-      Object.entries(dayHistory).forEach(([habitId, status]) => {
-        if (status === 'completed' || status === 'partial' || status === 'over') {
-          const habit = state.habits.find(h => h.id === habitId);
-          if (habit && habit.multiplier >= 2.0) {
-            count++;
-          }
-        }
-      });
-
+      const count = countWithMultiplier(state, 2.0);
       return { current: count, target: 4, completed: count >= 4 };
     },
-    rewards: {
-      points: 320,
-      items: []
-    }
+    rewards: { points: 320, items: [] },
   },
   {
     id: 'flawless_six',
     name: 'Seis sin Fallo',
-    description: 'Registra 6 hábitos válidos y cero fallos',
+    description: 'Registra 6 hábitos válidos y completa el día sin fallos',
     icon: '🧠',
     difficulty: 'epic',
     condition: (state) => {
-      const today = getTodayKey();
-      const dayHistory = state.history[today] || {};
-      const completed = Object.values(dayHistory).filter(
-        status => status === 'completed' || status === 'partial' || status === 'over'
-      ).length;
-      const failed = Object.values(dayHistory).filter(status => status === 'failed').length;
-      const success = completed >= 6 && failed === 0;
-
-      return { current: success ? 6 : completed, target: 6, completed: success };
+      const completed = countValid(state);
+      const success = completed >= 6 && isCleanDay(state);
+      return { current: success ? 6 : Math.min(completed, 6), target: 6, completed: success };
     },
-    rewards: {
-      points: 330,
-      items: []
-    }
+    rewards: { points: 330, items: [] },
   },
   {
     id: 'triple_elite',
@@ -419,86 +255,41 @@ export const DAILY_CHALLENGES = [
     icon: '⚜️',
     difficulty: 'epic',
     condition: (state) => {
-      const today = getTodayKey();
-      const dayHistory = state.history[today] || {};
-      let count = 0;
-
-      Object.entries(dayHistory).forEach(([habitId, status]) => {
-        if (status === 'completed' || status === 'partial' || status === 'over') {
-          const habit = state.habits.find(h => h.id === habitId);
-          if (habit && habit.multiplier >= 2.8) {
-            count++;
-          }
-        }
-      });
-
+      const count = countWithMultiplier(state, 2.8);
       return { current: count, target: 3, completed: count >= 3 };
     },
-    rewards: {
-      points: 350,
-      items: []
-    }
+    rewards: { points: 350, items: [] },
   },
   {
     id: 'apex_total',
     name: 'Total Apex',
-    description: 'Suma 150 minutos en hábitos completados y sin fallar',
+    description: 'Suma 150 minutos reales y completa el día sin fallos',
     icon: '🚀',
     difficulty: 'epic',
     condition: (state) => {
-      const today = getTodayKey();
-      const dayHistory = state.history[today] || {};
-      let totalMinutes = 0;
-
-      Object.entries(dayHistory).forEach(([habitId, status]) => {
-        if (status === 'completed' || status === 'partial' || status === 'over') {
-          const habit = state.habits.find(h => h.id === habitId);
-          if (habit) {
-            const minutes = status === 'partial' ? 15 : habit.minutes;
-            totalMinutes += minutes;
-          }
-        }
-      });
-
-      const failed = Object.values(dayHistory).filter(status => status === 'failed').length;
-      const success = totalMinutes >= 150 && failed === 0;
-
-      return { current: success ? 150 : totalMinutes, target: 150, completed: success };
+      const totalMinutes = sumDayMinutes(state);
+      const success = totalMinutes >= 150 && isCleanDay(state);
+      return { current: success ? 150 : Math.min(totalMinutes, 150), target: 150, completed: success };
     },
-    rewards: {
-      points: 360,
-      items: []
-    }
+    rewards: { points: 360, items: [] },
   },
   {
     id: 'master_line',
     name: 'Línea Maestra',
-    description: 'Completa 3 hábitos con multiplicador ≥2.0 y sin fallos',
+    description: 'Completa el día sin fallos y 3 hábitos con multiplicador ≥2.0',
     icon: '👑',
     difficulty: 'hard',
     condition: (state) => {
-      const today = getTodayKey();
-      const dayHistory = state.history[today] || {};
-      const failed = Object.values(dayHistory).filter(status => status === 'failed').length;
-      let highMultiplierDone = 0;
-
-      Object.entries(dayHistory).forEach(([habitId, status]) => {
-        if (status === 'completed' || status === 'partial' || status === 'over') {
-          const habit = state.habits.find(h => h.id === habitId);
-          if (habit && habit.multiplier >= 2.0) {
-            highMultiplierDone++;
-          }
-        }
-      });
-
-      const success = highMultiplierDone >= 3 && failed === 0;
-      return { current: success ? 3 : highMultiplierDone, target: 3, completed: success };
+      const highMultiplierDone = countWithMultiplier(state, 2.0);
+      const success = isCleanDay(state) && highMultiplierDone >= 3;
+      return {
+        current: success ? 3 : highMultiplierDone,
+        target: 3,
+        completed: success,
+      };
     },
-    rewards: {
-      points: 220,
-      items: []
-    }
-  }
+    rewards: { points: 220, items: [] },
+  },
 ];
 
 // Mapa para acceso rápido por ID
@@ -514,7 +305,7 @@ export const DIFFICULTY_CONFIG = {
   easy: { pointsMultiplier: 1.0, rarityBonus: 0 },
   medium: { pointsMultiplier: 1.5, rarityBonus: 1 },
   hard: { pointsMultiplier: 2.0, rarityBonus: 2 },
-  epic: { pointsMultiplier: 2.5, rarityBonus: 3 }
+  epic: { pointsMultiplier: 2.5, rarityBonus: 3 },
 };
 
 /**
@@ -531,7 +322,7 @@ export function getDailyByDifficulty(difficulty, excludeIds = []) {
  */
 export function getRandomDaily(excludeIds = []) {
   const availableDailies = DAILY_CHALLENGES.filter(d => !excludeIds.includes(d.id));
-  if (availableDailies.length === 0) return DAILY_CHALLENGES[0]; // fallback
+  if (availableDailies.length === 0) return DAILY_CHALLENGES[0];
 
   const randomIndex = Math.floor(Math.random() * availableDailies.length);
   return availableDailies[randomIndex];
@@ -574,7 +365,6 @@ export function hydrateDailyChallenges(dailies = []) {
 export function checkDailyProgress(daily, gameState) {
   if (!daily || !daily.id) return { current: 0, target: 1, completed: false };
 
-  // Find the original daily template with the condition function
   const originalDaily = DAILY_CHALLENGES_BY_ID[daily.id];
   if (!originalDaily || !originalDaily.condition) {
     return { current: 0, target: 1, completed: false };

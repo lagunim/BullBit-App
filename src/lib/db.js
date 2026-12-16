@@ -187,11 +187,14 @@ export async function loadUserData(userId) {
   const profile = profileRes.data;
   const habits = (habitsRes.data ?? []).map(rowToHabit);
 
-  // Reconstruir history: { 'YYYY-MM-DD': { [habitId]: status } }
+  // Reconstruir history: { 'YYYY-MM-DD': { [habitId]: { status, minutes } } }
   const history = {};
   for (const row of (historyRes.data ?? [])) {
     if (!history[row.date]) history[row.date] = {};
-    history[row.date][row.habit_id] = row.status;
+    history[row.date][row.habit_id] = {
+      status: row.status,
+      minutes: row.minutes != null ? Number(row.minutes) : null,
+    };
   }
 
   const inventory = (inventoryRes.data ?? []).map(row => ({
@@ -408,14 +411,16 @@ export async function deleteHabit(habitId) {
  * @param {string} habitId - ID del hábito
  * @param {string} date - Fecha en formato YYYY-MM-DD
  * @param {string} status - Estado: 'completed', 'failed', 'partial', 'over'
+ * @param {number|null} [minutes] - Minutos reales del registro
  */
-export async function saveHabitEntry(userId, habitId, date, status) {
+export async function saveHabitEntry(userId, habitId, date, status, minutes = null) {
   const { error } = await supabase.from('habit_history').upsert(
     {
       user_id: userId,
       habit_id: habitId,
       date,
       status,
+      minutes: Number.isFinite(minutes) ? minutes : null,
     },
     { onConflict: 'user_id,habit_id,date' }
   );
@@ -427,7 +432,7 @@ export async function saveHabitEntry(userId, habitId, date, status) {
  * Útil cuando se procesan muchos hábitos a la vez (ej: al migrar datos).
  * 
  * @param {string} userId - ID del usuario
- * @param {Array} entries - Array de objetos { habitId, date, status }
+ * @param {Array} entries - Array de objetos { habitId, date, status, minutes? }
  */
 export async function saveHabitEntries(userId, entries) {
   if (!entries.length) return;
@@ -438,6 +443,7 @@ export async function saveHabitEntries(userId, entries) {
       habit_id: entry.habitId,
       date: entry.date,
       status: entry.status,
+      minutes: Number.isFinite(entry.minutes) ? entry.minutes : null,
     }));
 
   if (!rows.length) return;

@@ -1,4 +1,10 @@
-import { getTodayKey, getDateKey } from '../utils/gameLogic.js';
+import {
+  getTodayKey,
+  getDateKey,
+  getHistoryStatus,
+  isValidHistoryEntry,
+  getHistoryMinutes,
+} from '../utils/gameLogic.js';
 
 export const ACHIEVEMENTS = [
   // === PRIMEROS PASOS ===
@@ -9,7 +15,7 @@ export const ACHIEVEMENTS = [
     icon: '👣',
     rarity: 'common',
     check: (state) => Object.values(state.history).some(day =>
-      Object.values(day).includes('completed')
+      Object.values(day).some(entry => getHistoryStatus(entry) === 'completed')
     ),
     reward: 'random_common',
     storyId: 'story_first_habit',
@@ -97,7 +103,7 @@ export const ACHIEVEMENTS = [
     check: (state) => {
       if (state.habits.length < 2) return false;
       return Object.values(state.history).some(day =>
-        state.habits.every(h => day[h.id] === 'completed')
+        state.habits.every(h => getHistoryStatus(day[h.id]) === 'completed')
       );
     },
     reward: 'random_rare',
@@ -308,7 +314,7 @@ export const ACHIEVEMENTS = [
     rarity: 'uncommon',
     check: (state) => {
       const total = Object.values(state.history).reduce((acc, day) => {
-        return acc + Object.values(day).filter(s => s === 'completed' || s === 'partial' || s === 'over').length;
+        return acc + Object.values(day).filter(isValidHistoryEntry).length;
       }, 0);
       return total >= 100;
     },
@@ -323,7 +329,7 @@ export const ACHIEVEMENTS = [
     rarity: 'rare',
     check: (state) => {
       const total = Object.values(state.history).reduce((acc, day) => {
-        return acc + Object.values(day).filter(s => s === 'completed' || s === 'partial' || s === 'over').length;
+        return acc + Object.values(day).filter(isValidHistoryEntry).length;
       }, 0);
       return total >= 500;
     },
@@ -338,7 +344,7 @@ export const ACHIEVEMENTS = [
     rarity: 'epic',
     check: (state) => {
       const total = Object.values(state.history).reduce((acc, day) => {
-        return acc + Object.values(day).filter(s => s === 'completed' || s === 'partial' || s === 'over').length;
+        return acc + Object.values(day).filter(isValidHistoryEntry).length;
       }, 0);
       return total >= 1000;
     },
@@ -357,13 +363,11 @@ export const ACHIEVEMENTS = [
       const today = getTodayKey();
       const dayHistory = state.history[today] || {};
       let points = 0;
-      Object.entries(dayHistory).forEach(([habitId, status]) => {
-        if (status === 'completed' || status === 'partial' || status === 'over') {
-          const habit = state.habits.find(h => h.id === habitId);
-          if (habit) {
-            const minutes = status === 'partial' ? 15 : habit.minutes;
-            points += minutes * habit.multiplier;
-          }
+      Object.entries(dayHistory).forEach(([habitId, entry]) => {
+        if (!isValidHistoryEntry(entry)) return;
+        const habit = state.habits.find(h => h.id === habitId);
+        if (habit) {
+          points += getHistoryMinutes(entry, habit) * habit.multiplier;
         }
       });
       return points >= 100;
@@ -382,13 +386,11 @@ export const ACHIEVEMENTS = [
       for (let i = 0; i < 7; i++) {
         const date = getDateKey(i);
         const dayHistory = state.history[date] || {};
-        Object.entries(dayHistory).forEach(([habitId, status]) => {
-          if (status === 'completed' || status === 'partial' || status === 'over') {
-            const habit = state.habits.find(h => h.id === habitId);
-            if (habit) {
-              const minutes = status === 'partial' ? 15 : habit.minutes;
-              totalPoints += minutes * habit.multiplier;
-            }
+        Object.entries(dayHistory).forEach(([habitId, entry]) => {
+          if (!isValidHistoryEntry(entry)) return;
+          const habit = state.habits.find(h => h.id === habitId);
+          if (habit) {
+            totalPoints += getHistoryMinutes(entry, habit) * habit.multiplier;
           }
         });
       }

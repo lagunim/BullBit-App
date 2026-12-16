@@ -20,7 +20,7 @@ import EditHabitModal from './EditHabitModal.jsx';
 import { HabitTargetedIcons } from '../progress/MultiplierIcons.jsx';
 import CreatePlanModal from '../plans/CreatePlanModal.jsx';
 import { findItemByEffect } from '../../lib/itemsCatalog.js';
-import { calcPoints, getEffectiveMultiplier, getTodayKey, isHabitDueOnDate, getWeekCompletions, getProgressColor, PERIODICITY_LABELS } from '../../utils/gameLogic.js';
+import { calcPoints, getEffectiveMultiplier, getTodayKey, isHabitDueOnDate, getWeekCompletions, getProgressColor, PERIODICITY_LABELS, getHistoryStatus, isValidHistoryEntry } from '../../utils/gameLogic.js';
 import { useActiveEffects } from '../../utils/useActiveEffects.js';
 
 function parseCustomDays(customDays) {
@@ -78,9 +78,6 @@ export default function HabitList() {
   const today = getTodayKey();
   // Obtiene los datos del historial para el día de hoy
   const todayData = history[today] ?? {};
-  // Función auxiliar para verificar si un estado representa completado
-  const isCompletedStatus = (status) =>
-    status === 'completed' || status === 'partial' || status === 'over';
 
   // Hábitos disponibles hoy según periodicidad
   const todayHabits = habits.filter(habit => isHabitDueOnDate(habit, today, history));
@@ -100,8 +97,8 @@ export default function HabitList() {
   };
 
   // Cuenta hábitos completados y pendientes para el día de hoy
-  const completedToday = todayHabits.filter(h => isCompletedStatus(todayData[h.id]) || isWeeklyTargetMet(h)).length;
-  const pendingToday = todayHabits.filter(h => !todayData[h.id] && !isWeeklyTargetMet(h)).length;
+  const completedToday = todayHabits.filter(h => isValidHistoryEntry(todayData[h.id]) || isWeeklyTargetMet(h)).length;
+  const pendingToday = todayHabits.filter(h => !getHistoryStatus(todayData[h.id]) && !isWeeklyTargetMet(h)).length;
   const hasAnyVisibleHabits = todayHabits.length > 0 || notAvailableTodayHabits.length > 0;
 
   const dayNames = ['DOM', 'LUN', 'MAR', 'MIÉ', 'JUE', 'VIE', 'SÁB'];
@@ -144,8 +141,8 @@ export default function HabitList() {
   const isSelectedHabitAvailableToday = selectedHabit
     ? isHabitDueOnDate(selectedHabit, today, history)
     : false;
-  const selectedHabitTodayStatus = selectedHabit ? todayData[selectedHabit.id] : null;
-  const isSelectedHabitDoneToday = isCompletedStatus(selectedHabitTodayStatus);
+  const selectedHabitTodayStatus = selectedHabit ? getHistoryStatus(todayData[selectedHabit.id]) : null;
+  const isSelectedHabitDoneToday = isValidHistoryEntry(todayData[selectedHabit?.id]);
   const isSelectedHabitFailedToday = selectedHabitTodayStatus === 'failed';
 
   const { applicable: habitEffects, hasMultiplierEffect } = useActiveEffects(selectedHabit?.id);
