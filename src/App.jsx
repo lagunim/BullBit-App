@@ -85,7 +85,8 @@ export default function App() {
   const [storiesPanelOpen, setStoriesPanelOpen] = useState(false);
 
   /** Función para inicializar el store del juego */
-  const { init, dailyOptions, dailySelectionMade, currentDaily, selectDaily } = useGameStore();
+  const { init, dailyOptions, dailySelectionMade, currentDaily, selectDaily,
+    activeEffects, _refreshItemPeriods: refreshItemPeriods, _initializedUserId, _processedThrough } = useGameStore();
 
   /** Efecto visual de rebote al cambiar pestañas (en móvil) */
   const [bounceOffset, setBounceOffset] = useState(0);
@@ -172,6 +173,23 @@ export default function App() {
     lastInitializedUserIdRef.current = userId;
     init(userId);
   }, [session, init]);
+
+  // Liquidar Sinergia y retirar los bonos al vencer, también al volver
+  // desde una pestaña suspendida donde el navegador haya aplazado el temporizador.
+  useEffect(() => {
+    if (!_initializedUserId || session?.user?.id !== _initializedUserId) return;
+    const deadlines = activeEffects.map(e => Date.parse(e.expiresAt)).filter(Number.isFinite);
+    const midnight = new Date().setHours(24, 0, 0, 0);
+    const delay = Math.max(0, Math.min(midnight, ...deadlines) - Date.now());
+    const timer = setTimeout(refreshItemPeriods, delay);
+    document.addEventListener('visibilitychange', refreshItemPeriods);
+    window.addEventListener('pageshow', refreshItemPeriods);
+    return () => {
+      clearTimeout(timer);
+      document.removeEventListener('visibilitychange', refreshItemPeriods);
+      window.removeEventListener('pageshow', refreshItemPeriods);
+    };
+  }, [activeEffects, refreshItemPeriods, _initializedUserId, _processedThrough, session?.user?.id]);
 
   /**
    * Effect: Limpiar timer de rebote al desmontar

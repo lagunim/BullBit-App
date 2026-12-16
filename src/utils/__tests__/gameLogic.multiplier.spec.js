@@ -87,9 +87,9 @@ describe('calcMultiplierOnComplete - salvaguarda de incremento', () => {
   });
 
   it('sí incrementa hasta tope dinámico cuando está por debajo', () => {
-    const habit = makeHabit({ multiplier: 4.8, maxMultiplier: 3.0 });
-    const effects = [{ key: 'dynamic_mult_cap', targetHabitId: habit.id, value: 5.0 }];
-    expect(calcMultiplierOnComplete(habit, effects)).toBe(5.0);
+    const habit = makeHabit({ multiplier: 3.2, maxMultiplier: 3.0 });
+    const effects = [{ key: 'dynamic_mult_cap', targetHabitId: habit.id, value: 3.4 }];
+    expect(calcMultiplierOnComplete(habit, effects)).toBe(3.4);
   });
 
   it('respeta tope de gema permanente (4.0)', () => {

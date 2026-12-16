@@ -10,19 +10,21 @@
 import { useState } from "react";
 import useGameStore from "../../store/gameStore.js";
 import { supabase } from "../../lib/supabase.js";
+import { findItemByEffect } from "../../lib/itemsCatalog.js";
+import { useActiveEffects } from "../../utils/useActiveEffects.js";
 import ActiveEffectModal from "../inventory/ActiveEffectModal.jsx";
 import NotificationsModal from "../ui/NotificationsModal.jsx";
 
 export default function Header({ onNavigate }) {
-  const rawEffects = useGameStore((s) => s.activeEffects ?? []);
+  const { activeEffects } = useActiveEffects();
+  const catalog = useGameStore(s => s.itemsCatalog);
   const savedNotifications = useGameStore((s) => s.savedNotifications || []);
   const [selectedEffect, setSelectedEffect] = useState(null);
   const [showNotifications, setShowNotifications] = useState(false);
 
-  // Filtra los efectos activos (no expirados)
-  const now = new Date();
-  const activeEffects = rawEffects.filter(
-    (e) => !e.expiresAt || new Date(e.expiresAt) > now,
+  const currentEffect = selectedEffect && activeEffects.find(e =>
+    e.key === selectedEffect.key && e.targetHabitId === selectedEffect.targetHabitId
+    && e.expiresAt === selectedEffect.expiresAt
   );
 
   return (
@@ -41,18 +43,18 @@ export default function Header({ onNavigate }) {
           </div>
         </div>
 
-        <div className="flex items-center gap-6">
+        <div className="flex min-w-0 items-center gap-6">
           {/* Active effects (compact) */}
-          <div className="hidden sm:flex gap-2">
+          <div className="hidden sm:flex gap-2 overflow-x-auto">
             {activeEffects.map((eff, i) => (
               <div key={i} className="tooltip-wrap relative">
-                <div
+                <button type="button"
                   onClick={() => setSelectedEffect(eff)}
-                  className="flex items-center gap-1 bg-quest-panel border border-quest-cyan px-1.5 py-0.5 text-[6px] text-quest-cyan cursor-pointer hover:bg-quest-cyan/20 transition-colors"
+                  className="flex items-center gap-1 whitespace-nowrap bg-quest-panel border border-quest-cyan px-1.5 py-0.5 text-[6px] text-quest-cyan cursor-pointer hover:bg-quest-cyan/20 transition-colors"
                 >
-                  <span className="animate-blink">◆</span>
-                  <span>{eff.itemName}</span>
-                </div>
+                  <span>{findItemByEffect(catalog, eff)?.name ?? eff.itemName}</span>
+                  {eff.usesRemaining != null && <span>· {eff.usesRemaining} usos</span>}
+                </button>
               </div>
             ))}
           </div>
@@ -82,8 +84,8 @@ export default function Header({ onNavigate }) {
         </div>
       </div>
 
-      {selectedEffect && (
-        <ActiveEffectModal effect={selectedEffect} onClose={() => setSelectedEffect(null)} />
+      {currentEffect && (
+        <ActiveEffectModal effect={currentEffect} onClose={() => setSelectedEffect(null)} />
       )}
 
       {showNotifications && (

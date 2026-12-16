@@ -33,19 +33,21 @@
 // DEFINICIÓN DE OBJETOS
 // ════════════════════════════════════════════════════════════════════════
 
+export const VOID_PRICES = { common: 2, rare: 4, epic: 8, legendary: 14 };
+
 export const ITEMS = {
   /**
-   * ESCUDO DE RACHA
+   * ESCUDO DE MULTIPLICADOR
    * Tipo: Pasivo (Dirigido)
    * Efecto: Protege el multiplicador de UN hábito específico de UNA penalización por fallo.
    * Uso: Selecciona un hábito al usar. Se consume automáticamente cuando fallas ese hábito.
    */
   shield_of_streak: {
     id: 'shield_of_streak',
-    name: 'Escudo de Racha',
+    name: 'Escudo de Multiplicador',
     icon: '🛡️',
     rarity: 'common',
-    desc: 'Protege el multiplicador de UN hábito específico de UNA penalización por fallo. Selecciona el hábito al usar.',
+    desc: 'Evita la próxima penalización del hábito elegido sin proteger su racha. No se consume durante el Amuleto de Equilibrio.',
     effectType: 'passive',
     effectKey: 'streak_shield_target',
     effectValue: 1,
@@ -55,24 +57,23 @@ export const ITEMS = {
   /**
    * GOTA DE ESFUERZO
    * Tipo: Instantáneo
-   * Efecto: Añade +0.2 al multiplicador de DOS hábitos seleccionados (máx 3.0).
    */
   effort_drop: {
     id: 'effort_drop',
     name: 'Gota de Esfuerzo',
     icon: '💧',
     rarity: 'common',
-    desc: 'Añade +0.2 al multiplicador de DOS hábitos seleccionados (máx 3.0).',
+    desc: 'Suma +0,1 al multiplicador de dos hábitos distintos sin superar sus respectivos límites.',
     effectType: 'instant',
     effectKey: 'mult_boost_two',
-    effectValue: 0.2,
+    effectValue: 0.1,
     maxStack: 5,
     requiresTwoTargets: true,
   },
 
   /**
    * SEMILLA DE HÁBITO
-   * Tipo: Instantáneo + Temporal
+   * Tipo: Temporal
    * Efecto: Añade +0.5 al multiplicador del hábito seleccionado durante 1 día.
    */
   habit_seed: {
@@ -80,8 +81,8 @@ export const ITEMS = {
     name: 'Semilla de Hábito',
     icon: '🌱',
     rarity: 'common',
-    desc: 'Selecciona un hábito para añadirle +0.5 al multiplicador durante 1 día.',
-    effectType: 'instant',
+    desc: 'Suma +0,5 al multiplicador de un hábito durante 24 horas, sin superar su límite ni modificar la base.',
+    effectType: 'timed',
     effectKey: 'small_mult_boost_target',
     effectValue: 0.5,
     durationDays: 1,
@@ -99,7 +100,7 @@ export const ITEMS = {
     name: 'Fragmento de Punto',
     icon: '🔹',
     rarity: 'common',
-    desc: 'Selecciona un hábito para multiplicar por 1.5 los puntos de su próxima completación.',
+    desc: 'Multiplica por 1,5 los puntos del próximo registro del hábito elegido, incluso parcial o con tiempo extra.',
     effectType: 'instant',
     effectKey: 'next_point_boost_target',
     effectValue: 1.5,
@@ -127,14 +128,13 @@ export const ITEMS = {
    * POCIÓN DE IMPULSO
    * Tipo: Temporal
    * Efecto: Añade +1.0 a TODOS los multiplicadores durante 3 días.
-   * Uso: Great for boosting all habits temporarily.
    */
   boost_potion: {
     id: 'boost_potion',
     name: 'Poción de Impulso',
     icon: '⚗️',
-    rarity: 'rare',
-    desc: 'Añade +1.0 a TODOS los multiplicadores durante 3 días.',
+    rarity: 'epic',
+    desc: 'Suma +1,0 a todos los multiplicadores durante 72 horas, incluso por encima de sus límites, sin modificar las bases.',
     effectType: 'timed',
     effectKey: 'global_mult_boost',
     effectValue: 1.0,
@@ -152,7 +152,7 @@ export const ITEMS = {
     name: 'Elixir del Doble',
     icon: '✨',
     rarity: 'epic',
-    desc: 'Duplica todos los puntos ganados durante 24 horas.',
+    desc: 'Duplica los puntos de todos los registros de actividad durante 24 horas.',
     effectType: 'timed',
     effectKey: 'double_points',
     effectValue: 2,
@@ -181,7 +181,7 @@ export const ITEMS = {
   /**
    * TÓTEM DE RECUPERACIÓN
    * Tipo: Instantáneo
-   * Efecto: Recupera +0.4 al multiplicador de un hábito específico.
+   * Efecto: Recupera +0,2 al multiplicador de un hábito específico.
    * Requiere selección de hábito.
    */
   recovery_totem: {
@@ -189,10 +189,10 @@ export const ITEMS = {
     name: 'Tótem de Recuperación',
     icon: '🗿',
     rarity: 'common',
-    desc: 'Recupera +0.4 al multiplicador de un hábito concreto al instante.',
+    desc: 'Suma +0,2 al multiplicador de un hábito al instante, sin superar su límite.',
     effectType: 'instant',
     effectKey: 'mult_recovery',
-    effectValue: 0.4,
+    effectValue: 0.2,
     maxStack: 5,
   },
 
@@ -207,7 +207,7 @@ export const ITEMS = {
     name: 'Gema del Multiplicador',
     icon: '💠',
     rarity: 'legendary',
-    desc: 'Elige un hábito para elevar su tope de multiplicador a ×4. No se apila en el mismo hábito y se pierde si baja de ×3.',
+    desc: 'Con base ×3, eleva el límite a ×4 sin aumentar la base. Solo una gema por hábito. Se pierde al bajar de ×3.',
     effectType: 'instant',
     effectKey: 'perm_base_mult',
     effectValue: 1,
@@ -215,20 +215,18 @@ export const ITEMS = {
   },
 
   /**
-   * RACHA DORADA
+   * IMPULSO DORADO
    * Tipo: Pasivo
-   * Efecto: El siguiente fallo NO baja el multiplicador Y además lo aumenta +0.2.
-   * Es como un "escudo dorado" que te beneficia al fallar.
    */
   golden_streak: {
     id: 'golden_streak',
-    name: 'Racha Dorada',
+    name: 'Impulso Dorado',
     icon: '⭐',
     rarity: 'rare',
-    desc: 'El siguiente fallo NO activa penalización y además suma +0.2 al multiplicador como si lo hubieras completado.',
+    desc: 'Los tres próximos cumplimientos del hábito elegido suman +0,4 en vez de +0,2 al multiplicador, hasta su límite.',
     effectType: 'passive',
-    effectKey: 'golden_shield',
-    effectValue: 1,
+    effectKey: 'golden_boost_target',
+    effectValue: 0.4,
     maxStack: 3,
   },
 
@@ -243,7 +241,7 @@ export const ITEMS = {
     name: 'Piedra de Poder',
     icon: '🔺',
     rarity: 'epic',
-    desc: 'Selecciona un hábito para triplicar los puntos de su próxima completación.',
+    desc: 'Triplica los puntos del próximo registro del hábito elegido, incluso parcial o con tiempo extra.',
     effectType: 'instant',
     effectKey: 'next_triple_target',
     effectValue: 3,
@@ -263,8 +261,8 @@ export const ITEMS = {
     id: 'balance_amulet',
     name: 'Amuleto de Equilibrio',
     icon: '⚖️',
-    rarity: 'rare',
-    desc: 'El multiplicador no baja al fallar durante 3 días.',
+    rarity: 'epic',
+    desc: 'Evita todas las penalizaciones por fallo durante 72 horas sin consumir escudos ni marcas. Las rachas se rompen normalmente.',
     effectType: 'timed',
     effectKey: 'balance_shield',
     effectValue: 1,
@@ -273,19 +271,18 @@ export const ITEMS = {
   },
 
   /**
-   * FANTASMA DE RACHA
-   * Tipo: Instantáneo
-   * Efecto: Duplica la racha actual (cuenta 1 día como 2).
+   * ECO DE CONSTANCIA
+   * Tipo: Pasivo
    */
   streak_ghost: {
     id: 'streak_ghost',
-    name: 'Fantasma de Racha',
+    name: 'Eco de Constancia',
     icon: '👻',
     rarity: 'rare',
-    desc: 'Duplica tu racha actual (cuenta 1 día como 2).',
-    effectType: 'instant',
-    effectKey: 'double_streak',
-    effectValue: 2,
+    desc: 'En el próximo cumplimiento del hábito elegido, gana un 10 % extra de puntos por día de racha individual, hasta un 100 %.',
+    effectType: 'passive',
+    effectKey: 'streak_echo_target',
+    effectValue: 0.1,
     maxStack: 1,
   },
 
@@ -299,7 +296,7 @@ export const ITEMS = {
     name: 'Cristal de Recuperación',
     icon: '💎',
     rarity: 'rare',
-    desc: 'Recupera +0.4 al multiplicador de un hábito al instante.',
+    desc: 'Suma +0,4 al multiplicador de un hábito al instante, sin superar su límite.',
     effectType: 'instant',
     effectKey: 'mult_recovery',
     effectValue: 0.4,
@@ -307,20 +304,19 @@ export const ITEMS = {
   },
 
   /**
-   * PERGAMINO DE XP
+   * PERGAMINO DE SINERGIA
    * Tipo: Temporal
-   * Efecto: Triplica los puntos ganados durante 1 día.
    */
   xp_scroll: {
     id: 'xp_scroll',
-    name: 'Pergamino de XP',
+    name: 'Pergamino de Sinergia',
     icon: '📜',
     rarity: 'epic',
-    desc: 'Triplica los puntos ganados durante 1 día.',
+    desc: 'Al terminar 48 horas, gana un 25 % extra de los puntos de actividad por cada hábito distinto completado a partir del segundo, hasta un 100 %.',
     effectType: 'timed',
-    effectKey: 'triple_points',
-    effectValue: 3,
-    durationDays: 1,
+    effectKey: 'synergy',
+    effectValue: 0.25,
+    durationDays: 2,
     maxStack: 2,
   },
 
@@ -328,7 +324,7 @@ export const ITEMS = {
    * TOKEN DE MAESTRÍA
    * Tipo: Instantáneo
    * Efecto: Añade +0.4 al multiplicador. Si supera 3.0, el límite se ajusta al nuevo valor.
-   * El límite personalizado se pierde cuando el multiplicador baja de 3.0.
+   * El límite personalizado se pierde al volver a ×3 o menos.
    * Requiere selección de hábito.
    */
   mastery_token: {
@@ -336,7 +332,7 @@ export const ITEMS = {
     name: 'Token de Maestría',
     icon: '🎖️',
     rarity: 'epic',
-    desc: 'Selecciona un hábito para añadirle +0.4 al multiplicador. Si supera 3.0, el límite se ajusta al nuevo valor.',
+    desc: 'Suma +0,4 a la base de un hábito hasta ×3,4. Si supera ×3, amplía el límite al valor alcanzado hasta volver a ×3 o menos.',
     effectType: 'instant',
     effectKey: 'dynamic_mult_cap',
     effectValue: 0.4,
@@ -346,15 +342,13 @@ export const ITEMS = {
   /**
    * ESPEJO MÁGICO
    * Tipo: Instantáneo
-   * Efecto: Copia el multiplicador más alto a todos los hábitos.
-   * Útil para平等的ar hábitos que están por detrás.
    */
   mirror: {
     id: 'mirror',
     name: 'Espejo Mágico',
     icon: '🪞',
     rarity: 'epic',
-    desc: 'Copia el multiplicador más alto a todos los hábitos.',
+    desc: 'Copia el multiplicador base de un hábito a otro para mejorarlo, sin superar el límite del destino ni copiar efectos.',
     effectType: 'instant',
     effectKey: 'copy_multiplier',
     effectValue: 0,
@@ -372,7 +366,7 @@ export const ITEMS = {
     name: 'Pluma de Fénix',
     icon: '🪶',
     rarity: 'legendary',
-    desc: 'Selecciona un hábito con multiplicador < 3 para establecerlo en ×3. Los próximos 5 completados otorgan doble de puntos.',
+    desc: 'Eleva a ×3 una base inferior a ×3 y duplica los puntos de las cinco próximas realizaciones de ese hábito, sin caducidad.',
     effectType: 'instant',
     effectKey: 'phoenix_restore',
     effectValue: 3.0,
@@ -383,17 +377,13 @@ export const ITEMS = {
    * PIEDRA DEL VACÍO
    * Tipo: Instantáneo
    * Efecto: Canjea piedras del vacío por objetos aleatorios.
-   * - 2 piedras → 1 objeto common
-   * - 4 piedras → 1 objeto rare
-   * - 6 piedras → 1 objeto epic
-   * - 10 piedras → 1 objeto legendary
    */
   void_stone: {
     id: 'void_stone',
     name: 'Piedra del Vacío',
     icon: '🕳️',
     rarity: 'common',
-    desc: 'Canjea piedras por objetos: 2(Common), 4(Rare), 6(Epic), 10(Legendary).',
+    desc: `Canjea piedras por un objeto aleatorio: ${VOID_PRICES.common} común, ${VOID_PRICES.rare} raro, ${VOID_PRICES.epic} épico o ${VOID_PRICES.legendary} legendario.`,
     effectType: 'instant',
     effectKey: 'void_exchange',
     effectValue: 0,
@@ -403,14 +393,13 @@ export const ITEMS = {
   /**
    * POCIÓN DE FUSIÓN
    * Tipo: Instantáneo
-   * Efecto: Selecciona dos hábitos para fusionar sus multiplicadores sin límite. Se degradará -0.4 según periodicidad hasta llegar a ×3.
    */
   fusion_potion: {
     id: 'fusion_potion',
     name: 'Poción de Fusión',
     icon: '🧪',
     rarity: 'legendary',
-    desc: 'Selecciona dos hábitos para fusionar sus multiplicadores sin límite. Se degradará -0.4 según periodicidad hasta llegar a ×3.',
+    desc: 'Asigna a dos hábitos la suma de sus multiplicadores base. El exceso de cada uno baja 0,4 por periodo hasta su límite individual.',
     effectType: 'instant',
     effectKey: 'fusion',
     effectValue: 0,
@@ -420,18 +409,17 @@ export const ITEMS = {
   /**
    * ELIXIR DE ENFOQUE
    * Tipo: Temporal
-   * Efecto: Añade +1.0 al multiplicador de un hábito específico durante 2 días.
    */
   focused_elixir: {
     id: 'focused_elixir',
     name: 'Elixir de Enfoque',
     icon: '🎯',
     rarity: 'rare',
-    desc: 'Selecciona un hábito para añadirle +1.0 al multiplicador durante 2 días.',
+    desc: 'Durante 72 horas, triplica solo los puntos de los minutos que superen el objetivo del hábito elegido.',
     effectType: 'timed',
-    effectKey: 'habit_mult_boost_target',
-    effectValue: 1.0,
-    durationDays: 2,
+    effectKey: 'focus_overtime_target',
+    effectValue: 3,
+    durationDays: 3,
     maxStack: 2,
   },
 };

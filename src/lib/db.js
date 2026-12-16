@@ -126,6 +126,7 @@ function rowToHabit(row) {
  */
 function rowToEffect(row) {
   return {
+    ...row.metadata,
     key: row.effect_key,
     value: row.value !== null ? parseFloat(row.value) : undefined,
     expiresAt: row.expires_at ?? undefined,
@@ -198,7 +199,10 @@ export async function loadUserData(userId) {
     qty: row.quantity,
   }));
 
-  const activeEffects = (effectsRes.data ?? []).map(rowToEffect);
+  const activeEffects = (effectsRes.data ?? [])
+    .filter(row => row.effect_key !== 'synergy' || !profile.last_synergy_at ||
+      Date.parse(row.expires_at) > Date.parse(profile.last_synergy_at))
+    .map(rowToEffect);
   const unlockedAchievements = (achievementsRes.data ?? []).map(r => r.achievement_id);
   const itemsCatalog = Object.fromEntries((itemsRes.data ?? []).map(row => [row.id, rowToItem(row)]));
 
@@ -253,6 +257,7 @@ export async function loadUserData(userId) {
   }
 
   return {
+    itemEffectsReady: Object.hasOwn(profile, 'last_synergy_at') && !effectsRes.error,
     level: profile.level ?? 0,
     points: profile.points ?? 0,
     lifetimePoints: profile.lifetime_points ?? 0,
@@ -290,7 +295,7 @@ export async function loadUserData(userId) {
  * @param {Object} data - Datos del perfil a guardar
  */
 export async function saveProfile(userId, { level, points, lifetimePoints, globalStreak, lastWeeklyProcessDate }) {
-  const { error } = await supabase.from('profiles').upsert({
+  const { error } = await queuePlayerWrite(userId, () => supabase.from('profiles').upsert({
     id: userId,
     level: level ?? 0,
     points: points ?? 0,
@@ -298,7 +303,7 @@ export async function saveProfile(userId, { level, points, lifetimePoints, globa
     global_streak: globalStreak ?? 0,
     last_weekly_process_date: lastWeeklyProcessDate ?? null,
     updated_at: new Date().toISOString(),
-  });
+  }));
   if (error) console.error('[db] saveProfile:', error.message);
 }
 
@@ -518,6 +523,19 @@ export async function saveInventory(userId, inventory) {
 // EFECTOS ACTIVOS
 // ════════════════════════════════════════════════════════════════════════
 
+// Serializar por usuario evita que una escritura antigua restaure cargas ya
+// gastadas o sobrescriba el perfil tras liquidar un pergamino.
+const playerWrites = new Map();
+
+function queuePlayerWrite(userId, write) {
+  const previous = playerWrites.get(userId) ?? Promise.resolve();
+  const current = previous.then(write, write);
+  playerWrites.set(userId, current);
+  return current.finally(() => {
+    if (playerWrites.get(userId) === current) playerWrites.delete(userId);
+  });
+}
+
 /**
  * Guarda la lista de efectos activos del usuario.
  * Los efectos activos son modificadores temporales del juego.
@@ -532,21 +550,26 @@ export async function saveInventory(userId, inventory) {
  * @param {string} userId - ID del usuario
  * @param {Array} effects - Array de efectos activos
  */
-export async function saveActiveEffects(userId, effects) {
-  await supabase.from('active_effects').delete().eq('user_id', userId);
-  if (!effects.length) return;
-  const rows = effects.map(e => ({
-    user_id: userId,
-    effect_key: e.key,
-    value: e.value ?? null,
-    expires_at: e.expiresAt ?? null,
-    item_name: e.itemName ?? null,
-    target_habit_id: e.targetHabitId ?? null,
-    uses_remaining: e.usesRemaining ?? null,
-    created_at: e.createdAt ?? new Date().toISOString(),
+export async function saveActiveEffects(userId, effects, settlement = null) {
+  const rows = effects.map(({ key, value, expiresAt, itemName, targetHabitId, usesRemaining, createdAt, ...metadata }) => ({
+    effect_key: key,
+    value: value ?? null,
+    expires_at: expiresAt ?? null,
+    item_name: itemName ?? null,
+    target_habit_id: targetHabitId ?? null,
+    uses_remaining: usesRemaining ?? null,
+    created_at: createdAt ?? new Date().toISOString(),
+    metadata,
   }));
-  const { error } = await supabase.from('active_effects').insert(rows);
-  if (error) console.error('[db] saveActiveEffects:', error.message);
+  const { error } = await queuePlayerWrite(userId, () => supabase.rpc('replace_item_effects', {
+    p_user_id: userId,
+    p_effects: rows,
+    p_settlement: settlement,
+  }));
+  if (error) {
+    console.error('[db] saveActiveEffects:', error.message);
+    throw error;
+  }
 }
 
 // ════════════════════════════════════════════════════════════════════════

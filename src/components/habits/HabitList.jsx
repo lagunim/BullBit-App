@@ -17,10 +17,11 @@ import useGameStore from '../../store/gameStore.js';
 import HabitCard from './HabitCard.jsx';
 import AddHabitModal from './AddHabitModal.jsx';
 import EditHabitModal from './EditHabitModal.jsx';
-import MultiplierIcons, { useHasActiveMultiplierEffect, HabitTargetedIcons } from '../progress/MultiplierIcons.jsx';
+import { HabitTargetedIcons } from '../progress/MultiplierIcons.jsx';
 import CreatePlanModal from '../plans/CreatePlanModal.jsx';
 import { findItemByEffect } from '../../lib/itemsCatalog.js';
-import { getTodayKey, isHabitDueOnDate, getWeekCompletions, getProgressColor, PERIODICITY_LABELS } from '../../utils/gameLogic.js';
+import { calcPoints, getEffectiveMultiplier, getTodayKey, isHabitDueOnDate, getWeekCompletions, getProgressColor, PERIODICITY_LABELS } from '../../utils/gameLogic.js';
+import { useActiveEffects } from '../../utils/useActiveEffects.js';
 
 function parseCustomDays(customDays) {
   if (Array.isArray(customDays)) {
@@ -60,7 +61,6 @@ function getPeriodicityLabel(habit) {
 export default function HabitList() {
   const habits = useGameStore(s => s.habits ?? []);
   const history = useGameStore(s => s.history ?? {});
-  const activeEffects = useGameStore(s => s.activeEffects ?? []);
   const itemsCatalog = useGameStore(s => s.itemsCatalog ?? {});
   const removeHabit = useGameStore(s => s.removeHabit);
   const completeHabit = useGameStore(s => s.completeHabit);
@@ -148,21 +148,11 @@ export default function HabitList() {
   const isSelectedHabitDoneToday = isCompletedStatus(selectedHabitTodayStatus);
   const isSelectedHabitFailedToday = selectedHabitTodayStatus === 'failed';
 
-  const hasActiveEffect = useHasActiveMultiplierEffect(selectedHabit?.id);
-
-  function getMultColor() {
-    return hasActiveEffect ? 'text-yellow-400' : 'text-white';
-  }
-
-  const habitEffects = activeEffects.filter(e =>
-    !e.targetHabitId || e.targetHabitId === selectedHabit?.id
-  ).reduce((acc, effect) => {
-    // Evitar duplicados por clave de efecto
-    if (!acc.some(e => e.key === effect.key)) {
-      acc.push(effect);
-    }
-    return acc;
-  }, []);
+  const { applicable: habitEffects, hasMultiplierEffect } = useActiveEffects(selectedHabit?.id);
+  const minutes = customMinutes.trim() ? Number(customMinutes) : selectedHabit?.minutes;
+  const previewPoints = selectedHabit && minutes >= 1 && minutes <= 480
+    ? calcPoints(selectedHabit, habitEffects, minutes, (selectedHabit.streak ?? 0) + (isSelectedHabitDoneToday ? 0 : 1))
+    : null;
 
   return (
     <div>
@@ -261,7 +251,7 @@ export default function HabitList() {
             }
           }}
         >
-          <div className="anim-fade-in card-pixel w-full max-w-[420px] !p-5 flex flex-col gap-5">
+          <div className="anim-fade-in card-pixel w-full max-w-[420px] max-h-[90dvh] overflow-y-auto !p-5 flex flex-col gap-5">
             <div className="flex justify-between items-center border-b border-quest-border pb-2">
               <div className="flex flex-col gap-1">
                 <div className="text-sm text-quest-cyan font-pixel uppercase flex items-center gap-2">
@@ -292,8 +282,8 @@ export default function HabitList() {
                 <span className="text-xs text-quest-textDim uppercase ">Multiplicador actual</span>
                 <div className="flex items-center gap-2">
                   <HabitTargetedIcons habitId={selectedHabit.id} />
-                  <span className={`text-sm font-bold ${getMultColor(selectedHabit.multiplier)}`}>
-                    ×{(selectedHabit.multiplier ?? 1).toFixed(1)}
+                  <span className={`text-sm font-bold ${hasMultiplierEffect ? 'text-yellow-400' : 'text-white'}`}>
+                    ×{getEffectiveMultiplier(selectedHabit, habitEffects).toFixed(1)}
                   </span>
                 </div>
               </div>
@@ -328,7 +318,6 @@ export default function HabitList() {
                       const item = findItemByEffect(itemsCatalog, effect);
 
                       const isTimed = item?.effectType === 'timed' || effect.expiresAt;
-                      const isUsable = item?.effectType === 'instant' && item.maxStack > 1;
 
                       return (
                         <div key={idx} className="bg-black/40 border border-white/5 p-2 rounded flex gap-3 items-start group hover:border-quest-gold/30 transition-colors">
@@ -339,9 +328,9 @@ export default function HabitList() {
                                 {item?.name || effect.itemName || 'Efecto Mágico'}
                               </span>
                               <div className="flex gap-1.5 items-center">
-                                {effect.usesRemaining !== undefined && (
+                                {effect.usesRemaining != null && (
                                   <span className=" text-quest-blue text-[9px] animate-pulse italic">
-                                    {effect.usesRemaining} usos
+                                    {effect.usesRemaining} {effect.usesRemaining === 1 ? 'uso' : 'usos'}
                                   </span>
                                 )}
                                 {isTimed && effect.expiresAt && (
@@ -402,6 +391,7 @@ export default function HabitList() {
                     <div className="flex items-center gap-2">
                       <input
                         type="number"
+                        aria-label="Minutos realizados"
                         inputMode="numeric"
                         min={1}
                         max={480}
@@ -415,6 +405,9 @@ export default function HabitList() {
                       />
                       <span className="text-xs text-quest-textMuted font-pixel">min (opcional)</span>
                     </div>
+                    {previewPoints != null && (
+                      <output className="block text-xs text-quest-gold font-pixel">Por este registro: +{previewPoints} pts</output>
+                    )}
                     {customError && (
                       <div className="text-quest-red text-xs font-pixel bg-quest-red/10 px-2 py-1 border border-quest-red">
                         {customError}

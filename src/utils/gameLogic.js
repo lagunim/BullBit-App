@@ -194,7 +194,7 @@ function _checkCustomPeriodicity(habit, date) {
   }
 
   // Manejo de customInterval (ej: "3" = cada 3 días desde creación)
-  if (habit.customInterval && habit.customInterval.trim()) {
+  if (habit.customInterval && String(habit.customInterval).trim()) {
     return _isCustomIntervalDue(habit.customInterval, habit.createdAt, date);
   }
 
@@ -249,14 +249,10 @@ function _isCustomIntervalDue(customInterval, createdAt, date) {
       throw new Error('Invalid interval');
     }
 
-    const creationDate = new Date(createdAt);
-    const creationDateKey = formatDateKey(creationDate);
-    const creationDateNormalized = new Date(creationDateKey + 'T12:00:00');
-
-    // Calcular días desde la creación
-    const daysSinceCreation = Math.floor(
-      (date.getTime() - creationDateNormalized.getTime()) / (1000 * 60 * 60 * 24)
-    );
+    // Comparar días del calendario local: al adelantar el reloj, dos fechas
+    // consecutivas pueden estar separadas por solo 23 horas.
+    const dayNumber = d => Date.UTC(d.getFullYear(), d.getMonth(), d.getDate()) / 86_400_000;
+    const daysSinceCreation = dayNumber(date) - dayNumber(new Date(createdAt));
 
     // El hábito es debido si han pasado múltiplos exactos del intervalo
     return daysSinceCreation >= 0 && daysSinceCreation % interval === 0;
@@ -354,126 +350,108 @@ export function isHabitExpired(habit, today, history) {
   return now > todayEnd;
 }
 
-/**
- * Calcula los puntos ganados al completar un hábito.
- * 
- * FUNCIONAMIENTO:
- * 1. Toma los minutos del hábito y multiplicador actual
- * 2. Aplica bonificaciones globales (global_mult_boost)
- * 3. Aplica bonificaciones dirigidas a este hábito específico
- * 4. Aplica bonificadores de puntos (double_points, triple)
- * 5. Retorna el total de puntos (redondeado)
- * 
- * EFECTOS CONSIDERADOS:
- * - global_mult_boost: +X a TODOS los multiplicadores
- * - habit_mult_boost: +X solo a un hábito específico
- * - double_points: dobla los puntos
- * - triple_points: triplica los puntos
- * - next_triple: triplica los puntos (global o dirigido)
- * 
- * @param {Object} habit - Objeto del hábito completado
- * @param {Array} activeEffects - Lista de efectos activos del jugador
- * @returns {number} Puntos ganados
- */
-export function calcPoints(habit, activeEffects = []) {
-  const hasFusion = activeEffects.some(e =>
-    e.key === 'fusion_degradation' && e.targetHabitId === habit.id
-  );
-
-  const multiplierCap = getHabitMultiplierCap(habit?.id, activeEffects, habit?.maxMultiplier ?? 3.0);
-  let effectiveMultiplier = habit.multiplier;
-
-  if (!hasFusion) {
-    const globalBoostEffect = activeEffects.find(e => e.key === 'global_mult_boost');
-    if (globalBoostEffect) {
-      effectiveMultiplier += globalBoostEffect.value;
-    }
-
-    const habitBoostEffect = activeEffects.find(e =>
-      e.key === 'habit_mult_boost' &&
-      (!e.targetHabitId || e.targetHabitId === habit.id)
-    );
-    if (habitBoostEffect) {
-      effectiveMultiplier += habitBoostEffect.value;
-    }
-  }
-
-  const basePoints = habit.minutes * Math.min(multiplierCap, effectiveMultiplier);
-
-  // Aplicar bonificadores de puntos
-  let multiplier = 1;
-  if (activeEffects.some(e => e.key === 'double_points')) multiplier *= 2;
-  if (activeEffects.some(e => e.key === 'triple_points')) multiplier *= 3;
-  // Verificar efecto next_triple dirigido a este hábito
-  if (activeEffects.some(e => e.key === 'next_triple' && e.targetHabitId === habit.id)) multiplier *= 3;
-  // Verificar efecto next_triple global (legacy)
-  if (activeEffects.some(e => e.key === 'next_triple' && !e.targetHabitId)) multiplier *= 3;
-
-  // Verificar efecto next_point_boost (global: próximo hábito completado)
-  const nextPointBoost = activeEffects.find(e => e.key === 'next_point_boost');
-  if (nextPointBoost) multiplier *= nextPointBoost.value;
-
-  // Verificar efecto next_point_boost_target dirigido a este hábito
-  const nextPointBoostTarget = activeEffects.find(e =>
-    e.key === 'next_point_boost_target' && e.targetHabitId === habit.id
-  );
-  if (nextPointBoostTarget) multiplier *= nextPointBoostTarget.value;
-
-  // Verificar efecto phoenix_bonus dirigido a este hábito
-  const phoenixEffect = activeEffects.find(e =>
-    e.key === 'phoenix_bonus' &&
-    e.targetHabitId === habit.id &&
-    (e.usesRemaining ?? 0) > 0
-  );
-  if (phoenixEffect) multiplier *= phoenixEffect.value;
-
-  return Math.round(basePoints * multiplier);
+/** El indicador del pergamino y su liquidación deben usar el mismo redondeo. */
+export function getSynergyReward(effect) {
+  const ids = [...new Set(effect.habitIds ?? [])];
+  const percent = Math.max(0, Math.min(100, (ids.length - 1) * 25));
+  const points = effect.points ?? 0;
+  return { ids, percent, points, bonus: Math.round(points * percent / 100) };
 }
 
-/**
- * Calcula el nuevo multiplicador después de completar un hábito.
- * 
- * FUNCIONAMIENTO:
- * - Aumenta el multiplicador en 0.2 (MULTIPLIER_STEP)
- * - Aplica bonificaciones de efectos activos
- * - El multiplicador no puede exceder 3.0
- * 
- * @param {Object} habit - Objeto del hábito completado
- * @param {Array} activeEffects - Lista de efectos activos
- * @returns {number} Nuevo valor del multiplicador
- */
+// La puntuación y el consumo usan las mismas instancias, incluso con cargas en cola.
+function completionEffects(habit, activeEffects) {
+  const now = Date.now();
+  const effects = activeEffects.filter(e =>
+    (!e.expiresAt || new Date(e.expiresAt).getTime() > now) &&
+    (!e.targetHabitId || e.targetHabitId === habit.id)
+  );
+  const directed = key => effects.find(e => e.key === key && e.targetHabitId === habit.id);
+  const charged = key => effects.find(e =>
+    e.key === key && e.targetHabitId === habit.id && e.usesRemaining > 0
+  );
+  const fusion = directed('fusion_degradation');
+  const cap = getHabitMultiplierCap(habit.id, effects, habit.maxMultiplier);
+  return {
+    effects, fusion, cap,
+    seed: directed('small_mult_boost'),
+    focus: directed('focus_overtime'),
+    echo: directed('streak_echo'),
+    fragment: directed('next_point_boost_target'),
+    triple: directed('next_triple'),
+    globalTriple: effects.find(e => e.key === 'next_triple' && !e.targetHabitId),
+    boost: effects.find(e => e.key === 'next_point_boost'),
+    phoenix: charged('phoenix_bonus'),
+    golden: charged('golden_boost'),
+  };
+}
+
+function effectiveMultiplier(habit, { effects, fusion, cap, seed }) {
+  const global = effects.find(e => e.key === 'global_mult_boost');
+  const legacy = effects.find(e => e.key === 'habit_mult_boost');
+  const ordinary = Math.min(cap, habit.multiplier + (seed ? 0.5 : 0) + (legacy?.value ?? 0));
+  const base = fusion ? Math.max(habit.multiplier, ordinary) : ordinary;
+  return Number((base + (global ? 1 : 0)).toFixed(1));
+}
+
+/** Multiplicador visible, incluidos los bonos temporales, sin alterar la base. */
+export function getEffectiveMultiplier(habit, activeEffects = []) {
+  return effectiveMultiplier(habit, completionEffects(habit, activeEffects));
+}
+
+function activityPoints(habit, bonuses, minutesDone, streak) {
+  const extra = bonuses.focus ? Math.max(0, minutesDone - habit.minutes) : 0;
+  // Trabajar en décimas evita redondear antes de aplicar Fénix, Fragmento y Eco.
+  let points = (minutesDone + 2 * extra) * Math.round(effectiveMultiplier(habit, bonuses) * 10);
+  if (bonuses.effects.some(e => e.key === 'double_points')) points *= 2;
+  if (bonuses.effects.some(e => e.key === 'triple_points')) points *= 3;
+  if (bonuses.triple) points *= 3;
+  if (bonuses.globalTriple) points *= 3;
+  if (bonuses.boost) points *= bonuses.boost.value;
+  if (bonuses.fragment) points *= 1.5;
+  if (bonuses.phoenix) points *= 2;
+  if (bonuses.echo) points = points * (10 + Math.min(streak, 10)) / 10;
+  return Math.round(points / 10);
+}
+
+/** Puntúa los minutos reales con la racha resultante y un único redondeo. */
+export function calcPoints(habit, activeEffects = [], minutesDone = habit.minutes, streak = (habit.streak ?? 0) + 1) {
+  return activityPoints(habit, completionEffects(habit, activeEffects), minutesDone, streak);
+}
+
+function nextBaseMultiplier(habit, { fusion, cap, golden }) {
+  if (fusion || habit.multiplier >= cap) return habit.multiplier;
+  return Math.min(cap, Number((habit.multiplier + (golden ? 0.4 : 0.2)).toFixed(1)));
+}
+
+/** Solo progresa la base; la degradación de fusión corresponde al cierre de periodo. */
 export function calcMultiplierOnComplete(habit, activeEffects = []) {
-  const hasFusion = activeEffects.some(e =>
-    e.key === 'fusion_degradation' && e.targetHabitId === habit.id
-  );
+  return nextBaseMultiplier(habit, completionEffects(habit, activeEffects));
+}
 
-  if (hasFusion) {
-    return habit.multiplier;
-  }
-
-  const multiplierCap = getHabitMultiplierCap(habit?.id, activeEffects, habit?.maxMultiplier ?? 3.0);
-
-  const globalBoostEffect = activeEffects.find(e => e.key === 'global_mult_boost');
-  const globalBoost = globalBoostEffect ? globalBoostEffect.value : 0;
-
-  const habitBoostEffect = activeEffects.find(e =>
-    e.key === 'habit_mult_boost' &&
-    (!e.targetHabitId || e.targetHabitId === habit.id)
-  );
-  const habitBoost = habitBoostEffect ? habitBoostEffect.value : 0;
-
-  const smallBoostEffect = activeEffects.find(e =>
-    e.key === 'small_mult_boost' &&
-    (!e.targetHabitId || e.targetHabitId === habit.id)
-  );
-  const smallBoost = smallBoostEffect ? smallBoostEffect.value : 0;
-
-  // Salvaguarda: no aumentar si el multiplicador ya esta en o sobre su tope efectivo.
-  if ((habit?.multiplier ?? 1.0) >= multiplierCap) {
-    return habit.multiplier;
-  }
-
-  return Math.min(multiplierCap, parseFloat((habit.multiplier + 0.2 + globalBoost + habitBoost + smallBoost).toFixed(1)));
+/** Resuelve el registro completo con una única instantánea de efectos vigentes. */
+export function resolveHabitCompletion(habit, activeEffects, minutesDone, streak) {
+  const bonuses = completionEffects(habit, activeEffects);
+  const earned = activityPoints(habit, bonuses, minutesDone, streak);
+  const multiplier = nextBaseMultiplier(habit, bonuses);
+  const { triple, globalTriple, boost, fragment, echo, phoenix, golden } = bonuses;
+  const consumed = [triple, globalTriple, boost, fragment, echo];
+  const nextEffects = activeEffects.flatMap(effect => {
+    if (consumed.includes(effect)) return [];
+    if (effect === phoenix || effect === golden) {
+      const usesRemaining = effect.usesRemaining - 1;
+      return usesRemaining ? [{ ...effect, usesRemaining }] : [];
+    }
+    if (effect.key === 'synergy' && bonuses.effects.includes(effect)) {
+      return [{
+        ...effect,
+        points: (effect.points ?? 0) + earned,
+        habitIds: [...new Set([...(effect.habitIds ?? []), habit.id])],
+      }];
+    }
+    return [effect];
+  });
+  const displayed = effectiveMultiplier({ ...habit, multiplier }, bonuses);
+  return { earned, multiplier, displayed, nextEffects };
 }
 
 /**
@@ -525,51 +503,32 @@ export function applyFusionDecay(habit, fusionEffect, units = 1) {
 }
 
 /**
- * Calcula el nuevo multiplicador después de fallar un hábito.
- * 
- * FUNCIONAMIENTO:
- * - Si hay escudo de racha: protege el multiplicador
- * - Si hay escudo dorado: no solo protege, sino que aumenta +0.2
- * - Si hay reducción de penalización: reduce la pérdida
- * - Por defecto: -0.4 al multiplicador
- * - El multiplicador no puede bajar de 1.0
- * 
- * @param {Object} habit - Objeto del hábito fallado
- * @param {Array} activeEffects - Lista de efectos activos
- * @returns {number} Nuevo valor del multiplicador
+ * Resuelve un único fallo sobre la base, sin modificar el diario ni las rachas.
+ * El índice identifica una sola unidad, incluso entre efectos con la misma clave.
  */
-export function calcMultiplierOnFail(habit, activeEffects = []) {
-  // 1. golden_shield
-  if (activeEffects.some(e => e.key === 'golden_shield')) {
-    return { newMult: parseFloat((habit.multiplier + 0.2).toFixed(1)), consumedKey: 'golden_shield', appliedKey: 'golden_shield' };
-  }
-  // 2. balance_shield
-  if (activeEffects.some(e => e.key === 'balance_shield')) {
-    return { newMult: habit.multiplier, consumedKey: null, appliedKey: 'balance_shield' };
-  }
-  // 3. streak_shield (targeted - específico del hábito)
-  const targetedStreakShield = activeEffects.find(
-    e => e.key === 'streak_shield' && e.targetHabitId === habit.id
-  );
-  if (targetedStreakShield) {
+export function calcMultiplierOnFail(habit, activeEffects = [], failedAt = Date.now()) {
+  for (const key of ['balance_shield', 'streak_shield', 'reduced_penalty', 'reduced_fail']) {
+    const index = activeEffects.findIndex(e =>
+      e.key === key &&
+      (!e.createdAt || Date.parse(e.createdAt) <= failedAt) &&
+      (!e.expiresAt || Date.parse(e.expiresAt) > failedAt) &&
+      (key === 'streak_shield' ? e.targetHabitId === habit.id : !e.targetHabitId)
+    );
+    if (index === -1) continue;
+    const consumed = key === 'streak_shield' || key === 'reduced_fail';
+    const protectedMult = key === 'balance_shield' || key === 'streak_shield';
     return {
-      newMult: habit.multiplier,
-      consumedKey: 'streak_shield',
-      appliedKey: 'streak_shield',
-      consumedTargetHabitId: habit.id
+      newMult: protectedMult ? habit.multiplier : Math.max(1, Number((habit.multiplier - 0.2).toFixed(1))),
+      appliedKey: key,
+      consumedKey: consumed ? key : null,
+      consumedIndex: consumed ? index : -1,
+      consumedTargetHabitId: activeEffects[index].targetHabitId,
     };
   }
-  // 4. reduced_penalty
-  if (activeEffects.some(e => e.key === 'reduced_penalty')) {
-    return { newMult: Math.max(1.0, parseFloat((habit.multiplier - 0.2).toFixed(1))), consumedKey: null, appliedKey: 'reduced_penalty' };
-  }
-  // 5. reduced_fail
-  if (activeEffects.some(e => e.key === 'reduced_fail')) {
-    return { newMult: Math.max(1.0, parseFloat((habit.multiplier - 0.2).toFixed(1))), consumedKey: 'reduced_fail', appliedKey: 'reduced_fail' };
-  }
-
-  // 6. Normal penalty
-  return { newMult: Math.max(1.0, parseFloat((habit.multiplier - 0.4).toFixed(1))), consumedKey: null, appliedKey: null };
+  return {
+    newMult: Math.max(1, Number((habit.multiplier - 0.4).toFixed(1))),
+    appliedKey: null, consumedKey: null, consumedIndex: -1,
+  };
 }
 
 /**
@@ -587,7 +546,7 @@ export function hasPermanentMultiplierGem(habitId, activeEffects = []) {
 export function getDynamicMultiplierCap(habitId, activeEffects = []) {
   if (!habitId) return null;
   const effect = activeEffects.find(e => e.key === 'dynamic_mult_cap' && e.targetHabitId === habitId);
-  return effect ? effect.value : null;
+  return effect?.value > 3 ? Math.min(3.4, effect.value) : null;
 }
 
 /**
@@ -607,10 +566,7 @@ export function hasDynamicMultiplierCap(habitId, activeEffects = []) {
 export function getHabitMultiplierCap(habitId, activeEffects = [], maxMultiplier = 3.0) {
   if (!habitId) return maxMultiplier;
 
-  // Si el hábito tiene una fusión activa, no hay límite temporalmente
-  const hasFusion = activeEffects.some(e => e.key === 'fusion_degradation' && e.targetHabitId === habitId);
-  if (hasFusion) return Number.POSITIVE_INFINITY;
-
+  // La fusión permite un exceso, pero no amplía el límite de progresión.
   // Gema del multiplicador tiene prioridad (límite fijo de 4.0)
   if (hasPermanentMultiplierGem(habitId, activeEffects)) return 4.0;
 

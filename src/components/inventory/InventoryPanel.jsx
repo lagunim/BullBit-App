@@ -12,35 +12,66 @@
  * @component
  * @returns {JSX.Element} Panel de inventario con objetos y efectos
  */
-import { useMemo, useState } from 'react';
+import { useState } from 'react';
 import { createPortal } from 'react-dom';
 import useGameStore from '../../store/gameStore.js';
-import { getAllItems, getItemById, RARITY_COLORS } from '../../lib/itemsCatalog.js';
+import { findItemByEffect, getAllItems, getItemById, RARITY_COLORS } from '../../lib/itemsCatalog.js';
 import ActiveEffectModal from './ActiveEffectModal.jsx';
-import { getHabitMultiplierCap, hasPermanentMultiplierGem } from '../../utils/gameLogic.js';
+import { getEffectiveMultiplier, getHabitMultiplierCap, hasPermanentMultiplierGem } from '../../utils/gameLogic.js';
+import { useActiveEffects } from '../../utils/useActiveEffects.js';
+import { VOID_PRICES } from '../../data/items.js';
+
+const TARGET_EFFECTS = ['mult_recovery', 'perm_base_mult', 'dynamic_mult_cap', 'phoenix_restore'];
+const PAIR_ACTIONS = { fusion: 'Fusionar hábitos', mult_boost_two: 'Aplicar', copy_multiplier: 'Copiar' };
+
+function eligibleTargets(key, habits, effects, source = null) {
+  const base = h => h.multiplier ?? 1;
+  const hasRoom = h => base(h) < getHabitMultiplierCap(h.id, effects, h.maxMultiplier ?? 3);
+  const canCopy = (from, to) => from.id !== to.id && base(from) > base(to) && hasRoom(to);
+  const activeKey = key === 'phoenix_restore' ? 'phoenix_bonus'
+    : key === 'next_point_boost_target' ? key : key.replace(/_target$/, '');
+  return habits.filter(h => {
+    if ((key.endsWith('_target') || key === 'phoenix_restore')
+      && effects.some(e => e.key === activeKey && e.targetHabitId === h.id)) return false;
+    switch (key) {
+      case 'mult_recovery':
+      case 'mult_boost_two':
+      case 'small_mult_boost_target': return hasRoom(h);
+      case 'perm_base_mult': return base(h) === 3 && !hasPermanentMultiplierGem(h.id, effects);
+      case 'phoenix_restore': return base(h) < 3;
+      case 'dynamic_mult_cap': return base(h) < 3.4;
+      case 'fusion': return !effects.some(e => e.key === 'fusion_degradation' && e.targetHabitId === h.id);
+      case 'copy_multiplier': return source ? canCopy(source, h) : habits.some(to => canCopy(h, to));
+      default: return true;
+    }
+  }).sort((a, b) => a.name.localeCompare(b.name, 'es', { sensitivity: 'base' }));
+}
+
+function multiplierLabel(habit, effects) {
+  const base = habit.multiplier ?? 1;
+  const effective = getEffectiveMultiplier(habit, effects);
+  return `Base ×${base.toFixed(1)}${effective !== base ? ` · Actual ×${effective.toFixed(1)}` : ''}`;
+}
 
 export default function InventoryPanel() {
   const inventory = useGameStore(s => s.inventory ?? []);
-  const rawEffects = useGameStore(s => s.activeEffects ?? []);
+  const { activeEffects } = useActiveEffects();
   const useItem = useGameStore(s => s.useItem);
   const habits = useGameStore(s => s.habits ?? []);
   const itemsCatalog = useGameStore(s => s.itemsCatalog ?? {});
   const pushNotification = useGameStore(s => s._pushNotification);
-  const [selectedEffect, setSelectedEffect] = useState(null);
+  const [selectedGroupId, setSelectedGroupId] = useState(null);
   const [pendingTargetItem, setPendingTargetItem] = useState(null);
   const [pendingMultiSelectItem, setPendingMultiSelectItem] = useState(null);
   const [selectedHabits, setSelectedHabits] = useState([]);
   const [confirmedHabit, setConfirmedHabit] = useState(null);
   const [confirmedQuantity, setConfirmedQuantity] = useState(null);
 
-  const now = new Date();
-  const activeEffects = rawEffects.filter(e => !e.expiresAt || new Date(e.expiresAt) > now);
-
   /** Agrupa por nombre visible (itemName o key) para un solo chip por tipo de objeto */
   const groupedActiveEffects = (() => {
     const map = new Map();
     for (const eff of activeEffects) {
-      const label = String(eff.itemName ?? eff.key ?? 'Efecto').trim() || 'Efecto';
+      const label = findItemByEffect(itemsCatalog, eff)?.name ?? eff.itemName ?? eff.key;
       if (!map.has(label)) map.set(label, []);
       map.get(label).push(eff);
     }
@@ -67,20 +98,7 @@ export default function InventoryPanel() {
     });
   })();
 
-  function getEffectiveMultiplierForHabit(habit) {
-    const hasFusion = activeEffects.some(e => e.key === 'fusion_degradation' && e.targetHabitId === habit.id);
-    if (hasFusion) {
-      return habit.multiplier ?? 1;
-    }
-
-    const globalBoost = activeEffects.find(e => e.key === 'global_mult_boost')?.value ?? 0;
-    const habitBoost = activeEffects.find(e =>
-      e.key === 'habit_mult_boost' && (!e.targetHabitId || e.targetHabitId === habit.id)
-    )?.value ?? 0;
-    const cap = getHabitMultiplierCap(habit.id, activeEffects, habit.maxMultiplier ?? 3.0);
-    return Math.min(cap, (habit.multiplier ?? 1) + globalBoost + habitBoost);
-  }
-
+  const selectedGroup = groupedActiveEffects.find(group => group.id === selectedGroupId);
   const allItems = getAllItems(itemsCatalog).sort((a, b) => {
     const invA = inventory.find(i => i.itemId === a.id);
     const invB = inventory.find(i => i.itemId === b.id);
@@ -91,13 +109,6 @@ export default function InventoryPanel() {
     if (qtyA === 0 && qtyB > 0) return 1;
     return 0;
   });
-
-  // Items que requieren seleccionar un hábito como objetivo
-  // Son efectos instantáneos que se aplican a un hábito específico
-  const habitTargetEffects = ['mult_recovery', 'perm_base_mult', 'next_triple_target', 'dynamic_mult_cap', 'habit_mult_boost_target', 'delete_habit', 'phoenix_restore', 'small_mult_boost_target', 'next_point_boost_target'];
-
-  // Items que requieren seleccionar múltiples hábitos
-  const multiTargetEffects = ['fusion', 'mult_boost_two'];
 
   // Items que requieren seleccionar cantidad (no hábito)
   const quantitySelectEffects = ['void_exchange'];
@@ -113,14 +124,12 @@ export default function InventoryPanel() {
       const invEntry = inventory.find(i => i.itemId === itemId);
       const qty = invEntry?.qty ?? 0;
 
-      const options = [];
-      if (qty >= 2) options.push({ qty: 2, label: '2 Piedras → Common', rarity: 'common' });
-      if (qty >= 4) options.push({ qty: 4, label: '4 Piedras → Rare', rarity: 'rare' });
-      if (qty >= 6) options.push({ qty: 6, label: '6 Piedras → Epic', rarity: 'epic' });
-      if (qty >= 10) options.push({ qty: 10, label: '10 Piedras → Legendary', rarity: 'legendary' });
+      const options = Object.entries(VOID_PRICES)
+        .filter(([, cost]) => qty >= cost)
+        .map(([rarity, cost]) => ({ qty: cost, label: `${cost} piedras`, rarity }));
 
       if (options.length === 0) {
-        pushNotification?.('item', 'Necesitas al menos 2 Piedras del Vacío.');
+        pushNotification?.('item', `Necesitas al menos ${VOID_PRICES.common} Piedras del Vacío.`);
         return;
       }
 
@@ -136,10 +145,12 @@ export default function InventoryPanel() {
       return;
     }
 
-    // Si el efecto requiere múltiples objetivos (Poción de Fusión, Gota de Esfuerzo)
-    if (multiTargetEffects.includes(item?.effectKey)) {
-      if (habits.length < 2) {
-        pushNotification?.('item', 'Necesitas al menos 2 hábitos para usar este objeto.');
+    if (PAIR_ACTIONS[item?.effectKey]) {
+      const mirror = item.effectKey === 'copy_multiplier';
+      if (eligibleTargets(item.effectKey, habits, activeEffects).length < (mirror ? 1 : 2)) {
+        pushNotification?.('item', mirror ? 'No hay un destino que pueda mejorar con la copia.'
+          : item.effectKey === 'fusion' ? 'Necesitas dos hábitos sin fusión activa.'
+            : 'Necesitas dos hábitos con margen en su multiplicador.');
         return;
       }
       setPendingMultiSelectItem({
@@ -149,33 +160,24 @@ export default function InventoryPanel() {
         effectKey: item?.effectKey,
         desc: item?.desc ?? 'Descripción no disponible',
         requiredCount: 2,
-        buttonText: item.effectKey === 'mult_boost_two' ? 'APLICAR' : 'FUSIONAR HÁBITOS'
+        buttonText: PAIR_ACTIONS[item.effectKey]
       });
       setSelectedHabits([]);
       return;
     }
 
     // Si el efecto requiere un objetivo (hábito específico)
-    if (habitTargetEffects.includes(item?.effectKey)) {
-      // Para Piedra de Poder y Token de Maestría, cualquier hábito es elegible
-      // Para otros, solo hábitos con multiplicador < 3
-      const eligible = item.effectKey === 'next_triple_target' || item.effectKey === 'dynamic_mult_cap'
-        ? habits
-        : item.effectKey === 'perm_base_mult'
-          ? habits.filter(h => !hasPermanentMultiplierGem(h.id, activeEffects))
-          : item.effectKey === 'phoenix_restore'
-            ? habits.filter(h => (h?.multiplier ?? 1) < 3)
-            : habits.filter(h => (h?.multiplier ?? 1) < 3);
-
-      if (eligible.length === 0) {
-        const message = item.effectKey === 'next_triple_target' || item.effectKey === 'dynamic_mult_cap'
-          ? 'No tienes hábitos disponibles.'
-          : item.effectKey === 'perm_base_mult'
-            ? 'Todos tus hábitos ya tienen activa la Gema del Multiplicador.'
-            : item.effectKey === 'phoenix_restore'
-              ? 'Todos tus hábitos ya tienen multiplicador ×3 o superior.'
-              : 'Todos tus hábitos ya tienen multiplicador máximo.';
-        pushNotification?.('item', message);
+    if (TARGET_EFFECTS.includes(item?.effectKey) || item?.effectKey?.endsWith('_target')) {
+      if (!eligibleTargets(item.effectKey, habits, activeEffects).length) {
+        const messages = {
+          perm_base_mult: 'Necesitas un hábito con base ×3 y sin gema activa.',
+          phoenix_restore: 'Necesitas un hábito con base inferior a ×3 y sin Fénix activo.',
+          mult_recovery: 'Ningún hábito tiene margen en su multiplicador.',
+          small_mult_boost_target: 'Necesitas un hábito con margen y sin semilla activa.',
+          dynamic_mult_cap: 'Necesitas un hábito con base inferior a ×3,4.',
+        };
+        pushNotification?.('item', !habits.length ? 'No tienes hábitos disponibles.'
+          : messages[item.effectKey] ?? 'Este efecto ya está activo en todos tus hábitos.');
         return;
       }
       // Abre el modal de selección de hábito
@@ -192,21 +194,12 @@ export default function InventoryPanel() {
     useItem(itemId);
   }
 
-  const eligibleHabits = useMemo(() => {
-    if (!pendingTargetItem) return [];
-    // Para Piedra de Poder y Token de Maestría se muestran todos los hábitos.
-    // Para Gema, se excluyen hábitos que ya tienen este efecto (no apilable).
-    // Para otros, se mantiene la lógica existente de multiplicador < 3.
-    const filtered = pendingTargetItem.effectKey === 'next_triple_target' || pendingTargetItem.effectKey === 'dynamic_mult_cap'
-      ? habits
-      : pendingTargetItem.effectKey === 'perm_base_mult'
-        ? habits.filter(habit => !hasPermanentMultiplierGem(habit.id, activeEffects))
-        : pendingTargetItem.effectKey === 'phoenix_restore'
-          ? habits.filter(habit => (habit?.multiplier ?? 1) < 3)
-          : habits.filter(habit => (habit?.multiplier ?? 1) < 3);
-
-    return filtered.sort((a, b) => a.name.localeCompare(b.name, 'es', { sensitivity: 'base' }));
-  }, [habits, pendingTargetItem, activeEffects]);
+  const pending = pendingTargetItem ?? pendingMultiSelectItem;
+  const isMirror = pending?.effectKey === 'copy_multiplier';
+  const source = isMirror && habits.find(h => h.id === selectedHabits[0]);
+  const eligibleHabits = pending ? eligibleTargets(pending.effectKey, habits, activeEffects, source) : [];
+  const canConfirmPair = selectedHabits.length === 2 && (!isMirror || source)
+    && selectedHabits.every(id => id === source?.id || eligibleHabits.some(h => h.id === id));
 
   function handleSelectHabit(habitId) {
     if (!pendingTargetItem) return;
@@ -219,7 +212,7 @@ export default function InventoryPanel() {
       habitId,
       habitName: habit?.name ?? 'Hábito',
       habitEmoji: habit?.emoji ?? '📝',
-      currentMultiplier: getEffectiveMultiplierForHabit(habit)
+      multiplierLabel: multiplierLabel(habit, activeEffects)
     });
   }
 
@@ -270,7 +263,7 @@ export default function InventoryPanel() {
   }
 
   function handleConfirmMultiSelect() {
-    if (!pendingMultiSelectItem || selectedHabits.length !== pendingMultiSelectItem.requiredCount) return;
+    if (!pendingMultiSelectItem || !canConfirmPair) return;
     useItem(pendingMultiSelectItem.itemId, selectedHabits);
     setPendingMultiSelectItem(null);
     setSelectedHabits([]);
@@ -281,7 +274,7 @@ export default function InventoryPanel() {
       <div className="border-b border-quest-border pb-3">
         <div className="text-xs text-quest-cyan font-pixel mb-2 tracking-widest uppercase">🎒 Inventario</div>
         <div className="text-[8px] text-quest-textDim leading-relaxed uppercase">
-          Consigue objetos desbloqueando logros. Úsalos para potenciar tus rachas y recuperar multiplicadores.
+          Consigue objetos desbloqueando logros. Úsalos para ganar más puntos y mejorar multiplicadores.
         </div>
       </div>
 
@@ -295,31 +288,31 @@ export default function InventoryPanel() {
           </div>
           <div className="grid grid-cols-2 gap-3">
             {groupedActiveEffects.map((group) => (
-              <div
+              <button type="button"
                 key={group.id}
-                onClick={() => setSelectedEffect({
-                  ...group.instances[0],
-                  effectInstances: group.instances,
-                })}
+                onClick={() => setSelectedGroupId(group.id)}
                 className="bg-quest-panel/50 border-2 border-quest-gold px-3 py-2 shadow-[2px_2px_0_theme(colors.quest.goldDark)] text-quest-gold text-[7px] font-pixel flex items-center gap-3 cursor-pointer hover:bg-quest-gold/10 transition-colors"
               >
-                <span className="animate-blink">◆</span>
-                <div className="min-w-0 flex-1">
-                  <div className="mb-1 uppercase text-[8px] flex items-center gap-2 flex-wrap">
-                    <span className="truncate">{group.displayName}</span>
+                <span>{findItemByEffect(itemsCatalog, group.instances[0])?.icon ?? '◆'}</span>
+                <span className="min-w-0 flex-1 text-left">
+                  <span className="mb-1 uppercase text-[8px] flex items-center gap-2 flex-wrap">
+                    <span className="break-words">{group.displayName}</span>
                     {group.count > 1 && (
                       <span className="shrink-0 text-[6px] px-1 py-0.5 border border-quest-gold/80 bg-quest-gold/15 rounded">
                         ×{group.count}
                       </span>
                     )}
-                  </div>
-                  {group.expiryLine && (
-                    <div className="text-quest-textMuted text-[6px]">
-                      {group.expiryLine}
-                    </div>
+                  </span>
+                  {group.count === 1 && group.instances[0].usesRemaining != null && (
+                    <span className="block text-quest-cyan">Usos restantes: {group.instances[0].usesRemaining}</span>
                   )}
-                </div>
-              </div>
+                  {group.expiryLine && (
+                    <span className="text-quest-textMuted text-[6px]">
+                      {group.expiryLine}
+                    </span>
+                  )}
+                </span>
+              </button>
             ))}
           </div>
         </div>
@@ -353,7 +346,7 @@ export default function InventoryPanel() {
               <div className="flex items-center gap-4 mb-3">
                 <div className="text-3xl drop-shadow-[0_0_8px_rgba(0,0,0,0.5)]">{item.icon}</div>
                 <div className="min-w-0">
-                  <div className={`text-xs font-pixel mb-1 truncate ${owned ? 'text-quest-text' : 'text-quest-textMuted'}`}>
+                  <div className={`text-xs font-pixel mb-1 break-words ${owned ? 'text-quest-text' : 'text-quest-textMuted'}`}>
                     {item.name}
                   </div>
                   <div className="inline-block text-[6px] px-1.5 py-0.5 border uppercase tracking-wider font-bold"
@@ -391,7 +384,7 @@ export default function InventoryPanel() {
           aria-modal="true"
           onClick={(e) => { if (e.target === e.currentTarget) setPendingTargetItem(null); }}
         >
-          <div className="card-pixel w-full max-w-[520px] bg-quest-bg border border-quest-border relative p-5">
+          <div className="card-pixel w-full max-w-[520px] max-h-[90dvh] overflow-y-auto bg-quest-bg border border-quest-border relative p-5">
             <div className="flex justify-between items-center mb-4">
               <div>
                 <div className="text-xs text-quest-cyan uppercase font-pixel tracking-widest">
@@ -411,7 +404,6 @@ export default function InventoryPanel() {
 
             <div className="space-y-2 max-h-[320px] overflow-y-auto">
               {eligibleHabits.map(habit => {
-                const effectiveMult = getEffectiveMultiplierForHabit(habit);
                 const hasGem = hasPermanentMultiplierGem(habit.id, activeEffects);
                 return (
                   <button
@@ -424,7 +416,7 @@ export default function InventoryPanel() {
                       <div className="truncate text-quest-text">{habit.name}</div>
                       <div className="text-[8px] text-quest-textDim flex items-center gap-1">
                         {hasGem && <span title="Gema del Multiplicador activa">💠</span>}
-                        <span>×{effectiveMult.toFixed(1)}</span>
+                        <span>{multiplierLabel(habit, activeEffects)}</span>
                       </div>
                     </div>
                   </button>
@@ -514,7 +506,7 @@ export default function InventoryPanel() {
           aria-modal="true"
           onClick={(e) => { if (e.target === e.currentTarget) setPendingMultiSelectItem(null); }}
         >
-          <div className="card-pixel w-full max-w-[520px] bg-quest-bg border border-quest-border relative p-5">
+          <div className="card-pixel w-full max-w-[520px] max-h-[90dvh] overflow-y-auto bg-quest-bg border border-quest-border relative p-5">
             <div className="flex justify-between items-center mb-4">
               <div>
                 <div className="text-xs text-quest-cyan uppercase font-pixel tracking-widest">
@@ -524,7 +516,8 @@ export default function InventoryPanel() {
                   {pendingMultiSelectItem.desc}
                 </div>
                 <div className="text-[8px] text-quest-cyan mt-1 uppercase font-pixel">
-                  Seleccionados: {selectedHabits.length}/{pendingMultiSelectItem.requiredCount}
+                  {isMirror ? (source ? '2. Elige el destino' : '1. Elige el origen')
+                    : `Seleccionados: ${selectedHabits.length}/${pendingMultiSelectItem.requiredCount}`}
                 </div>
               </div>
               <button
@@ -535,27 +528,15 @@ export default function InventoryPanel() {
               </button>
             </div>
 
-            <div className="space-y-2 max-h-[320px] overflow-y-auto pr-1">
-              {(() => {
-                const isEligibleFilter = pendingMultiSelectItem.effectKey === 'mult_boost_two';
-                const filteredHabits = isEligibleFilter
-                  ? habits.filter(h => (h?.multiplier ?? 1) < 3)
-                  : habits;
-
-                if (filteredHabits.length === 0) {
-                  return (
-                    <div className="text-center py-8 text-quest-textDim text-[10px] font-pixel uppercase">
-                      {isEligibleFilter
-                        ? 'Todos tus hábitos ya tienen multiplicador máximo (×3)'
-                        : 'No hay hábitos disponibles'
-                      }
-                    </div>
-                  );
-                }
-
-                return filteredHabits.map(habit => {
+            {source && (
+              <button type="button" onClick={() => setSelectedHabits([])} className="mb-3 text-xs text-quest-gold">
+                Origen: {source.name} (×{(source.multiplier ?? 1).toFixed(1)}) · Cambiar
+              </button>
+            )}
+            <fieldset className="space-y-2 max-h-[320px] overflow-y-auto pr-1">
+              <legend className="sr-only">{isMirror ? (source ? 'Destino' : 'Origen') : 'Elige dos hábitos'}</legend>
+              {eligibleHabits.map(habit => {
                   const isSelected = selectedHabits.includes(habit.id);
-                  const effectiveMult = getEffectiveMultiplierForHabit(habit);
                   const hasGem = hasPermanentMultiplierGem(habit.id, activeEffects);
 
                   return (
@@ -565,10 +546,13 @@ export default function InventoryPanel() {
                         }`}
                     >
                       <input
-                        type="checkbox"
+                        type={isMirror ? 'radio' : 'checkbox'}
+                        name="habitTargets"
                         checked={isSelected}
-                        onChange={() => handleHabitToggle(habit.id)}
-                        disabled={!isSelected && selectedHabits.length >= pendingMultiSelectItem.requiredCount}
+                        onChange={() => isMirror
+                          ? setSelectedHabits(source ? [source.id, habit.id] : [habit.id])
+                          : handleHabitToggle(habit.id)}
+                        disabled={!isMirror && !isSelected && selectedHabits.length >= pendingMultiSelectItem.requiredCount}
                         className="w-4 h-4 rounded-sm border-quest-border bg-quest-bg text-quest-cyan focus:ring-quest-cyan focus:ring-offset-0 cursor-pointer accent-quest-cyan"
                       />
                       <span className="text-xl">{habit.emoji}</span>
@@ -576,14 +560,13 @@ export default function InventoryPanel() {
                         <div className="truncate text-quest-text">{habit.name}</div>
                         <div className="text-[8px] text-quest-textDim flex items-center gap-1">
                           {hasGem && <span title="Gema del Multiplicador activa">💠</span>}
-                          <span>×{effectiveMult.toFixed(1)}</span>
+                          <span>{multiplierLabel(habit, activeEffects)}</span>
                         </div>
                       </div>
                     </label>
                   );
-                });
-              })()}
-            </div>
+                })}
+            </fieldset>
 
             <div className="flex justify-between items-center mt-5">
               <button
@@ -594,7 +577,7 @@ export default function InventoryPanel() {
               </button>
               <button
                 onClick={handleConfirmMultiSelect}
-                disabled={selectedHabits.length !== pendingMultiSelectItem.requiredCount}
+                disabled={!canConfirmPair}
                 className="btn-pixel-cyan text-[8px] py-2 px-6 uppercase disabled:opacity-50 disabled:cursor-not-allowed shadow-pixel-sm"
               >
                 {pendingMultiSelectItem.buttonText || 'CONFIRMAR'}
@@ -605,8 +588,9 @@ export default function InventoryPanel() {
         document.body
       )}
 
-      {selectedEffect && (
-        <ActiveEffectModal effect={selectedEffect} onClose={() => setSelectedEffect(null)} />
+      {selectedGroup && (
+        <ActiveEffectModal effect={{ ...selectedGroup.instances[0], effectInstances: selectedGroup.instances }}
+          onClose={() => setSelectedGroupId(null)} />
       )}
 
       {confirmedHabit && createPortal(
@@ -638,7 +622,7 @@ export default function InventoryPanel() {
                 <div>
                   <div className="text-[10px] text-quest-textDim uppercase font-pixel">Hábito seleccionado</div>
                   <div className="text-xs text-quest-text font-pixel">{confirmedHabit.habitName}</div>
-                  <div className="text-[8px] text-quest-cyan">Multiplicador actual: ×{confirmedHabit.currentMultiplier.toFixed(1)}</div>
+                  <div className="text-[8px] text-quest-cyan">{confirmedHabit.multiplierLabel}</div>
                 </div>
               </div>
             </div>

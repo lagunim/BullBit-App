@@ -1,18 +1,17 @@
 import { create } from 'zustand';
 import { ACHIEVEMENTS } from '../data/achievements.js';
 import { DAILY_CHALLENGES, checkDailyProgress, hydrateDailyChallenges } from '../data/dailies.js';
-import { FALLBACK_ITEMS, getAllItems, getItemById } from '../lib/itemsCatalog.js';
+import { FALLBACK_ITEMS, getAllItems, getItemById, normalizeItemsCatalog } from '../lib/itemsCatalog.js';
+import { activateItem } from '../utils/itemActivation.js';
 import {
   getTodayKey,
   getYesterdayKey,
-  getDateKey,
   getLevelThreshold,
-  calcPoints,
-  calcMultiplierOnComplete,
+  getSynergyReward,
+  resolveHabitCompletion,
   calcMultiplierOnFail,
   calcGlobalStreak,
   isHabitDueOnDate,
-  isHabitCompletedThisPeriod,
   getWeekStart,
   getWeekEnd,
   getMonthStart,
@@ -21,7 +20,6 @@ import {
   getHabitMultiplierCap,
   hasPermanentMultiplierGem,
   hasDynamicMultiplierCap,
-  normalizeMultiplierToHabitMax,
   applyFusionDecay,
   formatDateKey,
 } from '../utils/gameLogic.js';
@@ -70,45 +68,7 @@ function createUuid() {
   return `${hex.slice(0, 8)}-${hex.slice(8, 12)}-${hex.slice(12, 16)}-${hex.slice(16, 20)}-${hex.slice(20)}`;
 }
 
-// ── TARGETED EFFECTS UTILITIES ─────────────────────────────────────────────
-
-/**
- * Check if an effect requires habit targeting based on naming pattern.
- * Effects ending with "_target" require the user to select a specific habit.
- */
-function requiresTargeting(effectKey) {
-  return effectKey.endsWith('_target');
-}
-
-/**
- * Creates a targeted effect object for the store.
- */
-function createTargetedEffect(item, targetHabitId) {
-  return {
-    key: item.effectKey.replace('_target', ''), // Remove _target suffix for actual effect
-    value: item.effectValue,
-    targetHabitId,
-    itemName: item.name,
-    ...(item.effectType === 'timed' && {
-      expiresAt: (() => {
-        const expires = new Date();
-        expires.setDate(expires.getDate() + item.durationDays);
-        return expires.toISOString();
-      })()
-    })
-  };
-}
-
-/**
- * Check if an effect should be applied to a specific habit.
- * An effect applies if it's global (no targetHabitId) or targeted to this habit.
- */
-function effectAppliesTo(effect, habitId) {
-  return !effect.targetHabitId || effect.targetHabitId === habitId;
-}
-
 function normalizeActiveEffects(rawEffects = [], habits = []) {
-  const now = new Date();
   const habitIds = new Set(habits.map(h => h.id));
   const permGemByHabit = new Set();
   const normalized = [];
@@ -116,10 +76,8 @@ function normalizeActiveEffects(rawEffects = [], habits = []) {
   rawEffects.forEach(effect => {
     if (!effect) return;
 
-    if (effect.expiresAt && new Date(effect.expiresAt) <= now) {
-      return;
-    }
-
+    // El cierre de periodos pendientes necesita las protecciones que estaban
+    // vigentes entonces. La limpieza y el pago de Sinergia se hacen después.
     if (effect.key === 'perm_base_mult') {
       if (!effect.targetHabitId || !habitIds.has(effect.targetHabitId)) {
         return;
@@ -151,7 +109,7 @@ function removeGemIfLostThreshold(activeEffects = [], habitId, nextMultiplier) {
 }
 
 function removeDynamicCapIfLostThreshold(activeEffects = [], habitId, nextMultiplier) {
-  if (!habitId || nextMultiplier >= 3) {
+  if (!habitId || nextMultiplier > 3) {
     return { effects: activeEffects, removed: false };
   }
 
@@ -162,6 +120,48 @@ function removeDynamicCapIfLostThreshold(activeEffects = [], habitId, nextMultip
 
   const effects = activeEffects.filter(e => !(e.key === 'dynamic_mult_cap' && e.targetHabitId === habitId));
   return { effects, removed: true };
+}
+
+// Una resolución por fallo, tanto manual como automático o por cantidad.
+function resolveFailure(habit, activeEffects, notify, failedAt) {
+  const { newMult, consumedIndex, appliedKey } = calcMultiplierOnFail(habit, activeEffects, failedAt);
+  const remaining = consumedIndex < 0
+    ? activeEffects
+    : activeEffects.filter((_, index) => index !== consumedIndex);
+  const gem = removeGemIfLostThreshold(remaining, habit.id, newMult);
+  const token = removeDynamicCapIfLostThreshold(gem.effects, habit.id, newMult);
+  let effects = token.effects;
+  const fusion = effects.find(e => e.key === 'fusion_degradation' && e.targetHabitId === habit.id);
+  if (fusion && newMult <= getHabitMultiplierCap(habit.id, effects, habit.maxMultiplier)) {
+    effects = effects.filter(e => e !== fusion);
+    notify('item', `✨ El efecto de fusión ha terminado para "${habit.name}".`);
+  }
+  if (gem.removed) notify('item', `💠 "${habit.name}" perdió la Gema del Multiplicador al bajar de ×3.`);
+  if (token.removed) notify('item', `⚠️ "${habit.name}" perdió la ampliación del Token de Maestría.`);
+  return { habit: { ...habit, multiplier: newMult, streak: 0 }, effects, appliedKey };
+}
+
+function localCalendarDate(key) {
+  const [year, month, day] = key.split('-').map(Number);
+  return new Date(year, month - 1, day, 12);
+}
+
+// La fusión se liquida al cerrar el período, nunca por registrar una actividad.
+function closeFusionPeriod(habit, effects, periodEnd, notify) {
+  const fusion = effects.find(e => e.key === 'fusion_degradation' && e.targetHabitId === habit.id);
+  if (!fusion || periodEnd <= fusion.lastDecayDate ||
+      (fusion.createdAt && periodEnd < formatDateKey(new Date(fusion.createdAt)))) {
+    return { habit, effects };
+  }
+  const maxMultiplier = getHabitMultiplierCap(habit.id, effects, habit.maxMultiplier);
+  const { newMult, effectEnded } = applyFusionDecay({ ...habit, maxMultiplier }, fusion, 1);
+  if (effectEnded) notify('item', `✨ El efecto de fusión ha terminado para "${habit.name}".`);
+  return {
+    habit: { ...habit, multiplier: newMult },
+    effects: effectEnded
+      ? effects.filter(e => e !== fusion)
+      : effects.map(e => e === fusion ? { ...e, lastDecayDate: periodEnd } : e),
+  };
 }
 
 function migrateHabitIds(habits) {
@@ -310,6 +310,8 @@ const useGameStore = create(
     _initPromise: null,
     _initializingUserId: null,
     _initializedUserId: null,
+    _itemEffectsReady: true,
+    _processedThrough: null,
     _dailyCheckPromise: null,
     habits: [],
     level: 0,
@@ -433,7 +435,7 @@ const useGameStore = create(
 
       const initPromise = (async () => {
         // Guardar el userId en el store para que las acciones puedan acceder a él
-        set({ _userId: userId, _initializingUserId: userId });
+        set({ _userId: userId, _initializingUserId: userId, _itemEffectsReady: true, _processedThrough: null });
 
         try {
           // ── Cargar catalogo de misiones desde BD (con fallback al archivo local) ──
@@ -448,6 +450,7 @@ const useGameStore = create(
             const normalizedEffects = normalizeActiveEffects(remoteData.activeEffects ?? [], remoteData.habits ?? []);
             // ── Hay datos en Supabase → usarlos como fuente de verdad ──
             set({
+              _itemEffectsReady: remoteData.itemEffectsReady !== false,
               habits: remoteData.habits,
               level: remoteData.level,
               points: remoteData.points,
@@ -465,7 +468,7 @@ const useGameStore = create(
               lastDailyDate: remoteData.lastDailyDate,
               dailyCatalog,
               itemsCatalog: remoteData.itemsCatalog && Object.keys(remoteData.itemsCatalog).length
-                ? remoteData.itemsCatalog
+                ? normalizeItemsCatalog(remoteData.itemsCatalog)
                 : FALLBACK_ITEMS,
               lastWeeklyProcessDate: remoteData.lastWeeklyProcessDate,
               plans: remoteData.plans ?? {},
@@ -564,7 +567,7 @@ const useGameStore = create(
         try {
           const itemsCatalog = await loadItemsCatalog();
           if (Object.keys(itemsCatalog).length) {
-            set({ itemsCatalog });
+            set({ itemsCatalog: normalizeItemsCatalog(itemsCatalog) });
           }
         } catch (error) {
           console.error('[store] Error cargando catálogo de items:', error);
@@ -581,11 +584,11 @@ const useGameStore = create(
 
         // Procesos de inicio (siempre, independientemente del origen de datos)
         get()._processExpiredHabits();
-        get()._processWeeklyHabits();
+        get()._purgeExpiredEffects();
         get()._recalcGlobalStreak();
         await get()._checkAndGenerateDaily();
         get()._purgeExpiredEffects();
-        set({ _initializedUserId: userId });
+        set({ _initializedUserId: userId, _processedThrough: getTodayKey() });
       })();
 
       set({ _initPromise: initPromise });
@@ -603,7 +606,8 @@ const useGameStore = create(
     },
 
     // ── COMPLETING / FAILING ──────────────────────────────────────
-    completeHabit(habitId) {
+    completeHabit(habitId, minutesDone, status = 'completed') {
+      get()._refreshItemPeriods();
       const state = get();
       const today = getTodayKey();
       const habit = state.habits.find(h => h.id === habitId);
@@ -613,81 +617,16 @@ const useGameStore = create(
       if (todayStatus === 'failed') return;
       const isRepeatCompletion = todayStatus === 'completed' || todayStatus === 'partial' || todayStatus === 'over';
 
-      const activeEffects = state._getActiveEffects();
-      const earned = calcPoints(habit, activeEffects);
-
-      // FUSIÓN: aplicar decay sobre habit.multiplier ANTES de calcMultiplierOnComplete.
-      // Spec: la penalización por periodicidad es independiente de la lógica de completar.
-      let fusionEffectToRemove = null;
-      let habitForCompletion = habit;
-      const fusionEffect = activeEffects.find(e =>
-        e.key === 'fusion_degradation' && e.targetHabitId === habitId
+      const minutes = status === 'completed' ? habit.minutes : minutesDone;
+      if (!Number.isFinite(minutes) || minutes <= 0) return;
+      const streak = (habit.streak ?? 0) + (isRepeatCompletion ? 0 : 1);
+      const { earned, multiplier, displayed, nextEffects } = resolveHabitCompletion(
+        habit, state.activeEffects, minutes, streak
       );
-      if (fusionEffect) {
-        const isTickDay = get()._shouldDegradeFusionToday(habit, fusionEffect, new Date(today + 'T12:00:00'));
-        const decay = applyFusionDecay(habit, fusionEffect, isTickDay ? 1 : 0);
-        if (decay.applied) {
-          habitForCompletion = { ...habit, multiplier: decay.newMult };
-          if (decay.effectEnded) {
-            fusionEffectToRemove = fusionEffect;
-            get()._pushNotification('item', `✨ El efecto de fusión ha terminado para "${habit.name}".`);
-          } else {
-            get()._pushNotification('item', `🧪 Hábito fusionado: se aplica degradación de fusión (-${(fusionEffect.degradationAmount ?? 0.4).toFixed(1)}). Nuevo: ×${decay.newMult.toFixed(1)}`);
-          }
-        } else if (decay.effectEnded) {
-          // Efecto latente (multi ya ≤ max) — limpiar.
-          fusionEffectToRemove = fusionEffect;
-        }
-      }
-
-      // Lógica de multiplicador para completar (sobre habit con multi post-fusión)
-      let newMult = calcMultiplierOnComplete(habitForCompletion, activeEffects);
-
-      const newPoints = state.points + earned;
       const newLifetime = state.lifetimePoints + earned;
-
-      // Consume "next_triple" if present for this specific habit or global
-      const usedEffect = state.activeEffects.find(e =>
-        e.key === 'next_triple' && effectAppliesTo(e, habitId)
-      );
-
-      // Consume "next_point_boost" if present (global effect, consumed on any habit completion)
-      const nextPointBoostEffectComplete = state.activeEffects.find(e => e.key === 'next_point_boost');
-
-      // Consume "next_point_boost_target" if present for this specific habit
-      const nextPointBoostTargetEffectComplete = state.activeEffects.find(e =>
-        e.key === 'next_point_boost_target' && e.targetHabitId === habitId
-      );
-
-      // Decrement phoenix_bonus usesRemaining if present for this habit
-      let nextEffects = usedEffect
-        ? state.activeEffects.filter(e => e !== usedEffect)
-        : state.activeEffects;
-
-      if (nextPointBoostEffectComplete) {
-        nextEffects = nextEffects.filter(e => e !== nextPointBoostEffectComplete);
-      }
-
-      if (nextPointBoostTargetEffectComplete) {
-        nextEffects = nextEffects.filter(e => e !== nextPointBoostTargetEffectComplete);
-      }
-
-      if (fusionEffectToRemove) {
-        nextEffects = nextEffects.filter(e => e !== fusionEffectToRemove);
-      }
-
-      nextEffects = nextEffects.map(e => {
-        if (e.key === 'phoenix_bonus' && e.targetHabitId === habitId && (e.usesRemaining ?? 0) > 0) {
-          const newUsesRemaining = e.usesRemaining - 1;
-          return newUsesRemaining > 0 ? { ...e, usesRemaining: newUsesRemaining } : null;
-        }
-        return e;
-      }).filter(Boolean);
-
-      // Update history
       const newHistory = {
         ...state.history,
-        [today]: { ...(state.history[today] ?? {}), [habitId]: 'completed' },
+        [today]: { ...(state.history[today] ?? {}), [habitId]: status },
       };
 
       const { finalLevel, finalPoints, rewards: journeyRewards } = resolveJourneyProgress({
@@ -703,11 +642,9 @@ const useGameStore = create(
           h.id === habitId
             ? {
               ...h,
-              multiplier: newMult,
-              streak: isRepeatCompletion ? (h.streak ?? 0) : (h.streak ?? 0) + 1,
-              bestStreak: isRepeatCompletion
-                ? (h.bestStreak ?? 0)
-                : Math.max(h.bestStreak ?? 0, (h.streak ?? 0) + 1),
+              multiplier,
+              streak,
+              bestStreak: isRepeatCompletion ? (h.bestStreak ?? 0) : Math.max(h.bestStreak ?? 0, streak),
             }
             : h
         ),
@@ -724,987 +661,105 @@ const useGameStore = create(
       if (userId) {
         const updatedHabit = get().habits.find(h => h.id === habitId);
         if (updatedHabit) saveHabit(userId, updatedHabit).catch(() => { });
-        saveHabitEntry(userId, habitId, today, 'completed').catch(() => { });
+        saveHabitEntry(userId, habitId, today, status).catch(() => { });
         saveProfile(userId, { level: finalLevel, points: finalPoints, lifetimePoints: newLifetime, globalStreak: get().globalStreak, lastWeeklyProcessDate: get().lastWeeklyProcessDate }).catch(() => { });
-        saveActiveEffects(userId, nextEffects).catch(() => { });
+        if (nextEffects.length !== state.activeEffects.length || nextEffects.some((e, i) => e !== state.activeEffects[i])) {
+          saveActiveEffects(userId, nextEffects).catch(() => { });
+        }
         journeyRewards.forEach(reward => {
           if (reward.story) saveStory(userId, reward.journeyNumber, reward.story.id).catch(() => { });
         });
       }
 
-      get()._pushNotification('habit_complete', `+${earned} pts — ×${newMult.toFixed(1)}`, null, {
+      const suffix = status === 'partial' ? ' (parcial)' : status === 'over' ? ' (extra)' : '';
+      get()._pushNotification('habit_complete', `+${earned} pts — ×${displayed.toFixed(1)}${suffix}`, null, {
         habitName: habit.name,
-        minutes: habit.durationMinutes,
-        multiplier: newMult.toFixed(1),
+        minutes,
+        multiplier: displayed.toFixed(1),
         points: earned,
-        icon: habit.emoji
+        icon: habit.emoji,
+        isPartial: status === 'partial',
+        isOvertime: status === 'over',
       });
       get()._recalcGlobalStreak();
       get()._checkAchievements();
       get()._updateDailyProgress();
     },
 
-    /**
-     * Mark habit as done for LESS time than configured.
-     * - Uses the actual minutes provided for points.
-     * - Multiplier increases as in a normal completion.
-     * - Keeps/extends the streak.
-     * - History status: "partial" (shown en amarillo).
-     */
     completeHabitPartial(habitId, minutesDone) {
-      const state = get();
-      const today = getTodayKey();
-      const habit = state.habits.find(h => h.id === habitId);
-      if (!habit) return;
-      if (!isHabitDueOnDate(habit, today, state.history)) return;
-      const todayStatus = state.history[today]?.[habitId];
-      if (todayStatus === 'failed') return;
-      const isRepeatCompletion = todayStatus === 'completed' || todayStatus === 'partial' || todayStatus === 'over';
-
-      const activeEffects = state._getActiveEffects();
-
-      // Points calculation reusing the same bonus effects as calcPoints,
-      // but with the real minutes done.
-      const basePoints = minutesDone * habit.multiplier;
-      let bonusMult = 1;
-      if (activeEffects.some(e => e.key === 'double_points')) bonusMult *= 2;
-      if (activeEffects.some(e => e.key === 'triple_points')) bonusMult *= 3;
-      const nextTripleEffect = activeEffects.find(e => e.key === 'next_triple' &&
-        effectAppliesTo(e, habitId));
-      if (nextTripleEffect) bonusMult *= 3;
-
-      // Apply next_point_boost (global effect for next completion)
-      const nextPointBoostEffect = activeEffects.find(e => e.key === 'next_point_boost');
-      if (nextPointBoostEffect) bonusMult *= nextPointBoostEffect.value;
-
-      // Apply next_point_boost_target (directed effect for specific habit)
-      const nextPointBoostTargetEffect = activeEffects.find(e =>
-        e.key === 'next_point_boost_target' && e.targetHabitId === habitId
-      );
-      if (nextPointBoostTargetEffect) bonusMult *= nextPointBoostTargetEffect.value;
-
-      let earned = Math.round(basePoints * bonusMult);
-
-      // Apply phoenix_bonus to points
-      const phoenixEffectPartial = activeEffects.find(e =>
-        e.key === 'phoenix_bonus' &&
-        e.targetHabitId === habitId &&
-        (e.usesRemaining ?? 0) > 0
-      );
-      if (phoenixEffectPartial) earned = earned * phoenixEffectPartial.value;
-
-      let newMult = calcMultiplierOnComplete(habit, activeEffects);
-      let fusionEffectToRemove = null;
-
-      // DEGRADACIÓN DE FUSIÓN: -0.4 incluso al completar
-      const fusionEffect = activeEffects.find(e =>
-        e.key === 'fusion_degradation' && e.targetHabitId === habitId
-      );
-      if (fusionEffect && get()._shouldDegradeFusionToday(habit, fusionEffect, new Date(today + 'T12:00:00'))) {
-        const maxMult = habit.maxMultiplier ?? 3.0;
-        newMult = parseFloat((newMult - (fusionEffect.degradationAmount || 0.4)).toFixed(1));
-        if (newMult <= maxMult) {
-          newMult = maxMult;
-          fusionEffectToRemove = fusionEffect;
-          get()._pushNotification('item', `✨ El efecto de fusión ha terminado para "${habit.name}".`);
-        } else {
-          get()._pushNotification('item', `🧪 Hábito fusionado: se aplica degradación de fusión (-0.4). Nuevo: ×${newMult.toFixed(1)}`);
-        }
-      }
-
-      const newPoints = state.points + earned;
-      const newLifetime = state.lifetimePoints + earned;
-
-      // Consume "next_triple" if present
-      let nextEffects = nextTripleEffect
-        ? state.activeEffects.filter(e => e !== nextTripleEffect)
-        : state.activeEffects;
-
-      // Consume "next_point_boost" if present (global effect, consumed on any habit completion)
-      if (nextPointBoostEffect) {
-        nextEffects = nextEffects.filter(e => e !== nextPointBoostEffect);
-      }
-
-      // Consume "next_point_boost_target" if present for this specific habit
-      if (nextPointBoostTargetEffect) {
-        nextEffects = nextEffects.filter(e => e !== nextPointBoostTargetEffect);
-      }
-
-      if (fusionEffectToRemove) {
-        nextEffects = nextEffects.filter(e => e !== fusionEffectToRemove);
-      }
-
-      // Decrement phoenix_bonus usesRemaining if present for this habit
-      nextEffects = nextEffects.map(e => {
-        if (e.key === 'phoenix_bonus' && e.targetHabitId === habitId && (e.usesRemaining ?? 0) > 0) {
-          const newUsesRemaining = e.usesRemaining - 1;
-          return newUsesRemaining > 0 ? { ...e, usesRemaining: newUsesRemaining } : null;
-        }
-        return e;
-      }).filter(Boolean);
-
-      // Update history
-      const newHistory = {
-        ...state.history,
-        [today]: { ...(state.history[today] ?? {}), [habitId]: 'partial' },
-      };
-
-      const { finalLevel, finalPoints, rewards: journeyRewards } = resolveJourneyProgress({
-        level: state.level,
-        points: state.points,
-        earnedPoints: earned,
-        unlockedStories: state.unlockedStories,
-        pickJourneyItemChoices: get()._pickJourneyRewards,
-      });
-
-      set(state2 => ({
-        habits: state2.habits.map(h =>
-          h.id === habitId
-            ? {
-              ...h,
-              multiplier: newMult,
-              streak: isRepeatCompletion ? (h.streak ?? 0) : (h.streak ?? 0) + 1,
-              bestStreak: isRepeatCompletion
-                ? (h.bestStreak ?? 0)
-                : Math.max(h.bestStreak ?? 0, (h.streak ?? 0) + 1),
-            }
-            : h
-        ),
-        points: finalPoints,
-        lifetimePoints: newLifetime,
-        level: finalLevel,
-        history: newHistory,
-        activeEffects: nextEffects,
-        journeyRewardQueue: [...state2.journeyRewardQueue, ...journeyRewards],
-      }));
-
-      // Persistir en BD (fire & forget)
-      const userId2 = get()._userId;
-      if (userId2) {
-        const updatedHabit = get().habits.find(h => h.id === habitId);
-        if (updatedHabit) saveHabit(userId2, updatedHabit).catch(() => { });
-        saveHabitEntry(userId2, habitId, today, 'partial').catch(() => { });
-        saveProfile(userId2, { level: finalLevel, points: finalPoints, lifetimePoints: newLifetime, globalStreak: get().globalStreak, lastWeeklyProcessDate: get().lastWeeklyProcessDate }).catch(() => { });
-        saveActiveEffects(userId2, nextEffects).catch(() => { });
-        journeyRewards.forEach(reward => {
-          if (reward.story) saveStory(userId2, reward.journeyNumber, reward.story.id).catch(() => { });
-        });
-      }
-
-      get()._pushNotification('habit_complete', `+${earned} pts — ×${newMult.toFixed(1)} (parcial)`, null, {
-        habitName: habit.name,
-        minutes: minutesDone,
-        multiplier: newMult.toFixed(1),
-        points: earned,
-        icon: habit.emoji,
-        isPartial: true
-      });
-      get()._recalcGlobalStreak();
-      get()._checkAchievements();
-      get()._updateDailyProgress();
+      get().completeHabit(habitId, minutesDone, 'partial');
     },
 
-    /**
-     * Mark habit as done for MORE time than configured.
-     * - Uses the actual minutes provided for points.
-     * - Multiplier increases as in a normal completion.
-     * - History status: "over" (tick violeta).
-     */
     completeHabitOvertime(habitId, minutesDone) {
-      const state = get();
-      const today = getTodayKey();
-      const habit = state.habits.find(h => h.id === habitId);
-      if (!habit) return;
-      if (!isHabitDueOnDate(habit, today, state.history)) return;
-      const todayStatus = state.history[today]?.[habitId];
-      if (todayStatus === 'failed') return;
-      const isRepeatCompletion = todayStatus === 'completed' || todayStatus === 'partial' || todayStatus === 'over';
-
-      const activeEffects = state._getActiveEffects();
-
-      // Points based on real minutes done, preserving bonus effects.
-      const basePoints = minutesDone * habit.multiplier;
-      let bonusMult = 1;
-      if (activeEffects.some(e => e.key === 'double_points')) bonusMult *= 2;
-      if (activeEffects.some(e => e.key === 'triple_points')) bonusMult *= 3;
-      const nextTripleEffect = activeEffects.find(e => e.key === 'next_triple' &&
-        effectAppliesTo(e, habitId));
-      if (nextTripleEffect) bonusMult *= 3;
-
-      // Apply next_point_boost (global effect for next completion)
-      const nextPointBoostEffectOvertime = activeEffects.find(e => e.key === 'next_point_boost');
-      if (nextPointBoostEffectOvertime) bonusMult *= nextPointBoostEffectOvertime.value;
-
-      // Apply next_point_boost_target (directed effect for specific habit)
-      const nextPointBoostTargetEffectOvertime = activeEffects.find(e =>
-        e.key === 'next_point_boost_target' && e.targetHabitId === habitId
-      );
-      if (nextPointBoostTargetEffectOvertime) bonusMult *= nextPointBoostTargetEffectOvertime.value;
-
-      let earned = Math.round(basePoints * bonusMult);
-
-      // Apply phoenix_bonus to points
-      const phoenixEffectOvertime = activeEffects.find(e =>
-        e.key === 'phoenix_bonus' &&
-        e.targetHabitId === habitId &&
-        (e.usesRemaining ?? 0) > 0
-      );
-      if (phoenixEffectOvertime) earned = earned * phoenixEffectOvertime.value;
-
-      let newMult = calcMultiplierOnComplete(habit, activeEffects);
-      let fusionEffectToRemove = null;
-
-      // DEGRADACIÓN DE FUSIÓN: -0.4 incluso al completar
-      const fusionEffect = activeEffects.find(e =>
-        e.key === 'fusion_degradation' && e.targetHabitId === habitId
-      );
-      if (fusionEffect && get()._shouldDegradeFusionToday(habit, fusionEffect, new Date(today + 'T12:00:00'))) {
-        const maxMult = habit.maxMultiplier ?? 3.0;
-        newMult = parseFloat((newMult - (fusionEffect.degradationAmount || 0.4)).toFixed(1));
-        if (newMult <= maxMult) {
-          newMult = maxMult;
-          fusionEffectToRemove = fusionEffect;
-          get()._pushNotification('item', `✨ El efecto de fusión ha terminado para "${habit.name}".`);
-        } else {
-          get()._pushNotification('item', `🧪 Hábito fusionado: se aplica degradación de fusión (-0.4). Nuevo: ×${newMult.toFixed(1)}`);
-        }
-      }
-
-      const newPoints = state.points + earned;
-      const newLifetime = state.lifetimePoints + earned;
-
-      // Consume "next_triple" if present
-      let nextEffects = nextTripleEffect
-        ? state.activeEffects.filter(e => e !== nextTripleEffect)
-        : state.activeEffects;
-
-      // Consume "next_point_boost" if present (global effect, consumed on any habit completion)
-      if (nextPointBoostEffectOvertime) {
-        nextEffects = nextEffects.filter(e => e !== nextPointBoostEffectOvertime);
-      }
-
-      // Consume "next_point_boost_target" if present for this specific habit
-      if (nextPointBoostTargetEffectOvertime) {
-        nextEffects = nextEffects.filter(e => e !== nextPointBoostTargetEffectOvertime);
-      }
-
-      if (fusionEffectToRemove) {
-        nextEffects = nextEffects.filter(e => e !== fusionEffectToRemove);
-      }
-
-      // Decrement phoenix_bonus usesRemaining if present for this habit
-      nextEffects = nextEffects.map(e => {
-        if (e.key === 'phoenix_bonus' && e.targetHabitId === habitId && (e.usesRemaining ?? 0) > 0) {
-          const newUsesRemaining = e.usesRemaining - 1;
-          return newUsesRemaining > 0 ? { ...e, usesRemaining: newUsesRemaining } : null;
-        }
-        return e;
-      }).filter(Boolean);
-
-      // Update history
-      const newHistory = {
-        ...state.history,
-        [today]: { ...(state.history[today] ?? {}), [habitId]: 'over' },
-      };
-
-      const { finalLevel, finalPoints, rewards: journeyRewards } = resolveJourneyProgress({
-        level: state.level,
-        points: state.points,
-        earnedPoints: earned,
-        unlockedStories: state.unlockedStories,
-        pickJourneyItemChoices: get()._pickJourneyRewards,
-      });
-
-      set(state2 => ({
-        habits: state2.habits.map(h =>
-          h.id === habitId
-            ? {
-              ...h,
-              multiplier: newMult,
-              streak: isRepeatCompletion ? (h.streak ?? 0) : (h.streak ?? 0) + 1,
-              bestStreak: isRepeatCompletion
-                ? (h.bestStreak ?? 0)
-                : Math.max(h.bestStreak ?? 0, (h.streak ?? 0) + 1),
-            }
-            : h
-        ),
-        points: finalPoints,
-        lifetimePoints: newLifetime,
-        level: finalLevel,
-        history: newHistory,
-        activeEffects: nextEffects,
-        journeyRewardQueue: [...state2.journeyRewardQueue, ...journeyRewards],
-      }));
-
-      // Persistir en BD (fire & forget)
-      const userId3 = get()._userId;
-      if (userId3) {
-        const updatedHabit = get().habits.find(h => h.id === habitId);
-        if (updatedHabit) saveHabit(userId3, updatedHabit).catch(() => { });
-        saveHabitEntry(userId3, habitId, today, 'over').catch(() => { });
-        saveProfile(userId3, { level: finalLevel, points: finalPoints, lifetimePoints: newLifetime, globalStreak: get().globalStreak, lastWeeklyProcessDate: get().lastWeeklyProcessDate }).catch(() => { });
-        saveActiveEffects(userId3, nextEffects).catch(() => { });
-        journeyRewards.forEach(reward => {
-          if (reward.story) saveStory(userId3, reward.journeyNumber, reward.story.id).catch(() => { });
-        });
-      }
-
-      get()._pushNotification('habit_complete', `+${earned} pts — ×${newMult.toFixed(1)} (extra)`, null, {
-        habitName: habit.name,
-        minutes: minutesDone,
-        multiplier: newMult.toFixed(1),
-        points: earned,
-        icon: habit.emoji,
-        isOvertime: true
-      });
-      get()._recalcGlobalStreak();
-      get()._checkAchievements();
-      get()._updateDailyProgress();
+      get().completeHabit(habitId, minutesDone, 'over');
     },
 
 
     failHabit(habitId) {
+      get()._refreshItemPeriods();
       const state = get();
       const today = getTodayKey();
       const habit = state.habits.find(h => h.id === habitId);
-      if (!habit) return;
-      if (!isHabitDueOnDate(habit, today, state.history)) return;
-      if (state.history[today]?.[habitId]) return;
+      if (!habit || state.history[today]?.[habitId] || !isHabitDueOnDate(habit, today, state.history)) return;
 
-      const activeEffects = state._getActiveEffects();
+      const result = resolveFailure(habit, state.activeEffects, state._pushNotification);
+      set({
+        habits: state.habits.map(h => h.id === habitId ? result.habit : h),
+        history: { ...state.history, [today]: { ...state.history[today], [habitId]: 'failed' } },
+        activeEffects: result.effects,
+      });
 
-      // FUSIÓN: aplicar decay sobre habit.multiplier ANTES de calcMultiplierOnFail.
-      // Spec: la penalización por periodicidad es independiente de la del fallo.
-      let newActiveEffects = [...state.activeEffects];
-      let habitAfterFusion = habit;
-      const fusionEffect = activeEffects.find(e =>
-        e.key === 'fusion_degradation' && e.targetHabitId === habitId
-      );
-      if (fusionEffect) {
-        const isTickDay = get()._shouldDegradeFusionToday(habit, fusionEffect, new Date(today + 'T12:00:00'));
-        const decay = applyFusionDecay(habit, fusionEffect, isTickDay ? 1 : 0);
-        if (decay.applied) {
-          habitAfterFusion = { ...habit, multiplier: decay.newMult };
-          if (decay.effectEnded) {
-            newActiveEffects = newActiveEffects.filter(e => e !== fusionEffect);
-            get()._pushNotification('item', `✨ El efecto de fusión ha terminado para "${habit.name}".`);
-          } else {
-            get()._pushNotification('item', `🧪 Hábito fusionado: se aplica degradación de fusión (-${(fusionEffect.degradationAmount ?? 0.4).toFixed(1)}). Nuevo: ×${decay.newMult.toFixed(1)}`);
-          }
-        } else if (decay.effectEnded) {
-          // Efecto latente — limpiar.
-          newActiveEffects = newActiveEffects.filter(e => e !== fusionEffect);
-        }
+      const uid = state._userId;
+      if (uid) {
+        saveHabit(uid, result.habit).catch(() => {});
+        saveHabitEntry(uid, habitId, today, 'failed').catch(() => {});
+        if (result.effects !== state.activeEffects) saveActiveEffects(uid, result.effects).catch(() => {});
       }
-
-      // Lógica de multiplicador para fallo (sobre habit con multi post-fusión)
-      let { newMult, consumedKey, consumedTargetHabitId, appliedKey } = calcMultiplierOnFail(habitAfterFusion, activeEffects);
-
-      // Consume shield if used
-      if (consumedKey) {
-        const effectToConsume = newActiveEffects.find(e =>
-          e.key === consumedKey &&
-          (consumedTargetHabitId ? e.targetHabitId === consumedTargetHabitId : true)
-        );
-        if (effectToConsume) {
-          newActiveEffects = newActiveEffects.filter(e => e !== effectToConsume);
-          let msg = 'Efecto consumido';
-          if (consumedKey === 'golden_shield') msg = '⭐ Racha Dorada consumida: ¡Protección y +0.2 al multiplicador!';
-          else if (consumedKey === 'streak_shield') msg = `🛡️ ${effectToConsume.itemName || 'Escudo'} consumido: ¡Multiplicador protegido!`;
-          else if (consumedKey === 'reduced_fail') msg = '⭕ Marca de Protección consumida: Penalización reducida a -0.2.';
-          get()._pushNotification('item', msg);
-        }
-      } else if (appliedKey === 'balance_shield') {
-        get()._pushNotification('item', '⚖️ Amuleto de Equilibrio te protegió de la penalización.');
-      } else if (appliedKey === 'reduced_penalty') {
-        get()._pushNotification('item', '📿 Amuleto de Constancia redujo la penalización a -0.2.');
-      }
-
-      const gemLoss = removeGemIfLostThreshold(newActiveEffects, habitId, newMult);
-      newActiveEffects = gemLoss.effects;
-
-      const dynamicCapLoss = removeDynamicCapIfLostThreshold(newActiveEffects, habitId, newMult);
-      if (dynamicCapLoss.removed) {
-        newActiveEffects = dynamicCapLoss.effects;
-        get()._pushNotification('item', `⚠️ El límite dinámico del Token de Maestría se ha perdido para "${habit.name}".`);
-      }
-
-      const newHistory = {
-        ...state.history,
-        [today]: { ...(state.history[today] ?? {}), [habitId]: 'failed' },
-      };
-
-      set(state2 => ({
-        habits: state2.habits.map(h =>
-          h.id === habitId ? { ...h, multiplier: newMult, streak: 0 } : h
-        ),
-        history: newHistory,
-        activeEffects: newActiveEffects,
-      }));
-
-      // Persistir en BD (fire & forget)
-      const userId5 = get()._userId;
-      if (userId5) {
-        const updatedHabit = get().habits.find(h => h.id === habitId);
-        if (updatedHabit) saveHabit(userId5, updatedHabit).catch(() => { });
-        saveHabitEntry(userId5, habitId, today, 'failed').catch(() => { });
-        if (newActiveEffects.length !== state.activeEffects.length) saveActiveEffects(userId5, newActiveEffects).catch(() => { });
-        saveProfile(userId5, { level: get().level, points: get().points, lifetimePoints: get().lifetimePoints, globalStreak: get().globalStreak, lastWeeklyProcessDate: get().lastWeeklyProcessDate }).catch(() => { });
-      }
-
-      get()._pushNotification('fail', `Penalización: ×${newMult.toFixed(1)}`);
-      if (gemLoss.removed) {
-        get()._pushNotification('item', '💠 La Gema del Multiplicador se perdió al bajar de ×3.0.');
-      }
-      get()._recalcGlobalStreak();
-      get()._updateDailyProgress();
+      const protection = {
+        streak_shield: '🛡️ Escudo de Multiplicador consumido.',
+        reduced_fail: '⭕ Marca de Protección consumida: penalización reducida a −0,2.',
+        balance_shield: '⚖️ El Amuleto de Equilibrio evitó la penalización.',
+        reduced_penalty: '📿 El Amuleto de Constancia redujo la penalización a −0,2.',
+      }[result.appliedKey];
+      if (protection) state._pushNotification('item', protection);
+      state._pushNotification('fail', `Fallo registrado: ×${result.habit.multiplier.toFixed(1)}`);
+      state._recalcGlobalStreak();
+      state._updateDailyProgress();
     },
 
     // ── ITEMS ──────────────────────────────────────────────────────
     useItem(itemId, targetHabitId = null, quantity = 1) {
+      // Liquidar primero la Sinergia anterior, incluso si se activa otro pergamino.
+      const now = Date.now();
+      get()._refreshItemPeriods();
       const state = get();
-      const itemsCatalog = getItemsState(state);
-      const item = getItemById(itemsCatalog, itemId);
-      if (!item) return;
-      const invEntry = state.inventory.find(i => i.itemId === itemId);
-      if (!invEntry || invEntry.qty < 1) return;
-
-      // Remove one from inventory
-      const newInventory = state.inventory
-        .map(i => i.itemId === itemId ? { ...i, qty: i.qty - 1 } : i)
-        .filter(i => i.qty > 0);
-
-      if (item.effectType === 'timed') {
-        if (requiresTargeting(item.effectKey) && !targetHabitId) {
-          get()._pushNotification('item', 'Debes seleccionar un hábito para usar este objeto.');
-          return;
-        }
-
-        // Support both global and targeted timed effects
-        const effect = requiresTargeting(item.effectKey) && targetHabitId
-          ? createTargetedEffect(item, targetHabitId)
-          : {
-            key: item.effectKey,
-            value: item.effectValue,
-            expiresAt: (() => {
-              const expires = new Date();
-              expires.setDate(expires.getDate() + item.durationDays);
-              return expires.toISOString();
-            })(),
-            itemName: item.name,
-          };
-
-        set(state2 => ({
-          inventory: newInventory,
-          activeEffects: [...state2.activeEffects, effect],
-        }));
-
-        // Persistir en BD
-        const uid = get()._userId;
-        if (uid) {
-          queueInventorySave(uid, () => get().inventory);
-          saveActiveEffects(uid, get().activeEffects).catch(() => { });
-        }
-
-        let targetHabitName = null;
-        if (targetHabitId) {
-          const habit = state.habits.find(h => h.id === targetHabitId);
-          targetHabitName = habit?.name;
-        }
-
-        get()._pushNotification('item_use', `${item.icon} ${item.name} activado!`, null, {
-          itemName: item.name,
-          itemIcon: item.icon,
-          targetHabitName
-        });
+      const result = activateItem(state, itemId, targetHabitId, quantity, now, Math.random);
+      if (result.error) {
+        state._pushNotification('item', result.error);
+        return false;
       }
-      else if (item.effectType === 'passive') {
-        if (requiresTargeting(item.effectKey) && !targetHabitId) {
-          get()._pushNotification('item', 'Debes seleccionar un hábito para usar este objeto.');
-          return;
-        }
 
-        // Support both global and targeted passive effects  
-        const effect = requiresTargeting(item.effectKey) && targetHabitId
-          ? createTargetedEffect(item, targetHabitId)
-          : {
-            key: item.effectKey,
-            value: item.effectValue,
-            itemName: item.name,
-          };
-
-        set(state2 => ({
-          inventory: newInventory,
-          activeEffects: [...state2.activeEffects, effect],
-        }));
-
-        // Persistir en BD
-        const uid = get()._userId;
-        if (uid) {
-          queueInventorySave(uid, () => get().inventory);
-          saveActiveEffects(uid, get().activeEffects).catch(() => { });
-        }
-
-        let targetHabitName = null;
-        if (targetHabitId) {
-          const habit = state.habits.find(h => h.id === targetHabitId);
-          targetHabitName = habit?.name;
-        }
-
-        get()._pushNotification('item_use', `${item.icon} ${item.name} equipado!`, null, {
-          itemName: item.name,
-          itemIcon: item.icon,
-          targetHabitName
-        });
+      const { changes, reward, item, targetName } = result;
+      if (changes.activeEffects && !state._itemEffectsReady) {
+        state._pushNotification('item', 'No se pueden guardar efectos. Comprueba la conexión y la migración de objetos de BullBit. No se ha gastado el objeto.');
+        return false;
       }
-      else if (item.effectType === 'instant') {
-        if ((item.effectKey === 'mult_recovery' || item.effectKey === 'perm_base_mult' || item.effectKey === 'mult_boost_target' || item.effectKey === 'habit_mult_boost_target' || item.effectKey === 'delete_habit' || item.effectKey === 'phoenix_restore' || item.effectKey === 'next_point_boost_target') && !targetHabitId) {
-          get()._pushNotification('item', 'Debes seleccionar un hábito para usar este objeto.');
-          return;
-        }
-
-        if (item.effectKey === 'fusion' && (!targetHabitId || !Array.isArray(targetHabitId) || targetHabitId.length !== 2)) {
-          get()._pushNotification('item', 'Selecciona exactamente 2 hábitos para fusionar.');
-          return;
-        }
-
-        if (item.effectKey === 'fusion' && Array.isArray(targetHabitId) && targetHabitId.length === 2) {
-          const alreadyFused = targetHabitId.some(hId =>
-            state.activeEffects.some(e => e.key === 'fusion_degradation' && e.targetHabitId === hId)
-          );
-          if (alreadyFused) {
-            get()._pushNotification('item', 'Uno de los hábitos ya está fusionado.');
-            return;
-          }
-        }
-
-        if (item.requiresTwoTargets && (!targetHabitId || !Array.isArray(targetHabitId) || targetHabitId.length !== 2)) {
-          get()._pushNotification('item', 'Selecciona exactamente 2 hábitos para usar este objeto.');
-          return;
-        }
-
-        if (item.effectKey === 'perm_base_mult' && targetHabitId && hasPermanentMultiplierGem(targetHabitId, state.activeEffects)) {
-          get()._pushNotification('item', 'Ese hábito ya tiene activa la Gema del Multiplicador.');
-          return;
-        }
-
-        // Legacy instant effects that modify habits/state directly
-        if (item.effectKey === 'double_streak') {
-          const nextStreak = Math.max(1, (state.globalStreak ?? 0) * 2);
-          set({
-            inventory: newInventory,
-            globalStreak: nextStreak,
-          });
-          const uid = get()._userId;
-          if (uid) {
-            queueInventorySave(uid, () => get().inventory);
-            saveProfile(uid, {
-              level: get().level,
-              points: get().points,
-              lifetimePoints: get().lifetimePoints,
-              globalStreak: nextStreak,
-              lastWeeklyProcessDate: get().lastWeeklyProcessDate,
-            }).catch(() => { });
-          }
-        } else if (item.effectKey === 'copy_multiplier') {
-          const highest = Math.max(1.0, ...state.habits.map(h => h.multiplier ?? 1.0));
-          set(state2 => ({
-            inventory: newInventory,
-            habits: state2.habits.map(h => {
-              const cap = getHabitMultiplierCap(h.id, state2.activeEffects);
-              const copied = parseFloat(Math.min(cap, highest).toFixed(1));
-              return { ...h, multiplier: copied };
-            }),
-          }));
-          const uid = get()._userId;
-          if (uid) {
-            queueInventorySave(uid, () => get().inventory);
-            saveHabits(uid, get().habits).catch(() => { });
-          }
-        } else if (item.effectKey === 'delete_habit' && targetHabitId) {
-          set(state2 => ({
-            inventory: newInventory,
-            habits: state2.habits.filter(h => h.id !== targetHabitId),
-            activeEffects: state2.activeEffects.filter(e => e.targetHabitId !== targetHabitId),
-          }));
-
-          const uid = get()._userId;
-          if (uid) {
-            queueInventorySave(uid, () => get().inventory);
-            saveActiveEffects(uid, get().activeEffects).catch(() => { });
-            // Para "Vacío": eliminamos solo el hábito, conservando historial/estadísticas.
-            supabase.from('habits').delete().eq('id', targetHabitId).catch(() => { });
-          }
-          get()._recalcGlobalStreak();
-        } else if (item.effectKey === 'mult_recovery' && targetHabitId) {
-          set(state2 => ({
-            inventory: newInventory,
-            habits: state2.habits.map(h =>
-              h.id === targetHabitId
-                ? (() => {
-                  const cap = getHabitMultiplierCap(h.id, state2.activeEffects, h.maxMultiplier ?? 3.0);
-                  return { ...h, multiplier: Math.min(cap, parseFloat((h.multiplier + item.effectValue).toFixed(1))) };
-                })()
-                : h
-            ),
-          }));
-          const uid = get()._userId;
-          if (uid) {
-            queueInventorySave(uid, () => get().inventory);
-            const updatedHabit = get().habits.find(h => h.id === targetHabitId);
-            if (updatedHabit) saveHabit(uid, updatedHabit).catch(() => { });
-          }
-        } else if (item.effectKey === 'perm_base_mult' && targetHabitId) {
-          set(state2 => ({
-            inventory: newInventory,
-            activeEffects: [...state2.activeEffects.filter(e => !(e.key === 'perm_base_mult' && e.targetHabitId === targetHabitId)), {
-              key: 'perm_base_mult',
-              value: item.effectValue,
-              targetHabitId,
-              itemName: item.name,
-            }],
-            habits: state2.habits.map(h =>
-              h.id === targetHabitId ? { ...h, multiplier: 4.0 } : h
-            ),
-          }));
-          const uid = get()._userId;
-          if (uid) {
-            queueInventorySave(uid, () => get().inventory);
-            const updatedHabit = get().habits.find(h => h.id === targetHabitId);
-            if (updatedHabit) saveHabit(uid, updatedHabit).catch(() => { });
-            saveActiveEffects(uid, get().activeEffects).catch(() => { });
-          }
-          const habitName = get().habits.find(h => h.id === targetHabitId)?.name ?? 'hábito';
-          get()._pushNotification('item_use', `${item.icon} ${item.name} activado en "${habitName}"! Límite de multiplicador aumentado a ×4.`, null, {
-            itemName: item.name,
-            itemIcon: item.icon,
-            targetHabitName: habitName
-          });
-        } else if (item.effectKey === 'dynamic_mult_cap' && targetHabitId) {
-          const targetHabit = state.habits.find(h => h.id === targetHabitId);
-          if (!targetHabit) {
-            get()._pushNotification('item', 'Hábito no encontrado.');
-            return;
-          }
-          const newMultiplier = parseFloat((targetHabit.multiplier + item.effectValue).toFixed(1));
-          const hasExistingDynamicCap = hasDynamicMultiplierCap(targetHabitId, state.activeEffects);
-          const existingCapValue = hasExistingDynamicCap ? getHabitMultiplierCap(targetHabitId, state.activeEffects, targetHabit.maxMultiplier ?? 3.0) : (targetHabit.maxMultiplier ?? 3.0);
-          const finalMultiplier = Math.min(Math.max(newMultiplier, existingCapValue), newMultiplier);
-
-          set(state2 => ({
-            inventory: newInventory,
-            habits: state2.habits.map(h =>
-              h.id === targetHabitId ? { ...h, multiplier: finalMultiplier } : h
-            ),
-            activeEffects: newMultiplier > 3.0
-              ? [...state2.activeEffects.filter(e => !(e.key === 'dynamic_mult_cap' && e.targetHabitId === targetHabitId)), {
-                key: 'dynamic_mult_cap',
-                value: newMultiplier,
-                targetHabitId,
-                itemName: item.name,
-              }]
-              : state2.activeEffects,
-          }));
-          const uid = get()._userId;
-          if (uid) {
-            queueInventorySave(uid, () => get().inventory);
-            const updatedHabit = get().habits.find(h => h.id === targetHabitId);
-            if (updatedHabit) saveHabit(uid, updatedHabit).catch(() => { });
-            saveActiveEffects(uid, get().activeEffects).catch(() => { });
-          }
-          const habitName = get().habits.find(h => h.id === targetHabitId)?.name ?? 'hábito';
-          const message = newMultiplier > 3.0
-            ? `${item.icon} ${item.name} activado en "${habitName}"! Multiplicador: ×${finalMultiplier}, nuevo límite: ×${newMultiplier}`
-            : `${item.icon} ${item.name} activado en "${habitName}"! Multiplicador: ×${finalMultiplier}`;
-          get()._pushNotification('item_use', message, null, {
-            itemName: item.name,
-            itemIcon: item.icon,
-            targetHabitName: habitName
-          });
-        } else if ((item.effectKey === 'mult_boost_target' || item.effectKey === 'habit_mult_boost_target') && targetHabitId) {
-          set(state2 => ({
-            inventory: newInventory,
-            habits: state2.habits.map(h =>
-              h.id === targetHabitId
-                ? (() => {
-                  const cap = getHabitMultiplierCap(h.id, state2.activeEffects, h.maxMultiplier ?? 3.0);
-                  return { ...h, multiplier: Math.min(cap, parseFloat((h.multiplier + item.effectValue).toFixed(1))) };
-                })()
-                : h
-            ),
-          }));
-          const uid = get()._userId;
-          if (uid) {
-            queueInventorySave(uid, () => get().inventory);
-            const updatedHabit = get().habits.find(h => h.id === targetHabitId);
-            if (updatedHabit) saveHabit(uid, updatedHabit).catch(() => { });
-          }
-          const habitName = get().habits.find(h => h.id === targetHabitId)?.name ?? 'hábito';
-          get()._pushNotification('item_use', `${item.icon} ${item.name} usado en "${habitName}"!`, null, {
-            itemName: item.name,
-            itemIcon: item.icon,
-            targetHabitName: habitName
-          });
-        } else if (item.effectKey === 'small_mult_boost_target' && targetHabitId) {
-          const targetHabit = state.habits.find(h => h.id === targetHabitId);
-          if (!targetHabit) {
-            get()._pushNotification('item', 'Hábito no encontrado.');
-            return;
-          }
-
-          const expiresAt = new Date();
-          expiresAt.setDate(expiresAt.getDate() + item.durationDays);
-
-          set(state2 => ({
-            inventory: newInventory,
-            habits: state2.habits.map(h =>
-              h.id === targetHabitId
-                ? (() => {
-                  const cap = getHabitMultiplierCap(h.id, state2.activeEffects, h.maxMultiplier ?? 3.0);
-                  return { ...h, multiplier: Math.min(cap, parseFloat((h.multiplier + item.effectValue).toFixed(1))) };
-                })()
-                : h
-            ),
-            activeEffects: [...state2.activeEffects, {
-              key: 'small_mult_boost_target',
-              value: item.effectValue,
-              targetHabitId,
-              expiresAt: expiresAt.toISOString(),
-              itemName: item.name,
-            }],
-          }));
-
-          const uid = get()._userId;
-          if (uid) {
-            queueInventorySave(uid, () => get().inventory);
-            const updatedHabit = get().habits.find(h => h.id === targetHabitId);
-            if (updatedHabit) saveHabit(uid, updatedHabit).catch(() => { });
-            saveActiveEffects(uid, get().activeEffects).catch(() => { });
-          }
-          get()._pushNotification('item', `🌱 ¡Semilla de Hábito plantada! +${item.effectValue} durante ${item.durationDays} día.`);
-          return;
-        } else if (item.effectKey === 'fusion' && Array.isArray(targetHabitId) && targetHabitId.length === 2) {
-          const [h1Id, h2Id] = targetHabitId;
-          const h1 = state.habits.find(h => h.id === h1Id);
-          const h2 = state.habits.find(h => h.id === h2Id);
-
-          if (!h1 || !h2) {
-            get()._pushNotification('item', 'Error: Hábitos no encontrados.');
-            return;
-          }
-
-          // Sumar multiplicadores sin límite
-          const fusedMult = parseFloat((Number(h1.multiplier ?? 1) + Number(h2.multiplier ?? 1)).toFixed(1));
-
-          // Solo crear fusion_degradation cuando fusedMult > maxMultiplier del hábito.
-          // Si la suma queda <= max, el efecto no aplica y se evita un efecto latente.
-          const buildFusionEffect = (h) => ({
-            key: 'fusion_degradation',
-            targetHabitId: h.id,
-            itemName: 'Poción de Fusión',
-            degradationAmount: 0.4,
-            habitPeriodicityInfo: {
-              periodicity: h.periodicity,
-              weeklyTimesTarget: h.weeklyTimesTarget,
-              customPattern: h.customPattern,
-              customDays: h.customDays,
-              customInterval: h.customInterval
-            },
-            createdAt: new Date().toISOString()
-          });
-          const newActiveEffects = [...state.activeEffects];
-          if (fusedMult > (h1.maxMultiplier ?? 3.0)) newActiveEffects.push(buildFusionEffect(h1));
-          if (fusedMult > (h2.maxMultiplier ?? 3.0)) newActiveEffects.push(buildFusionEffect(h2));
-
-          set(state2 => ({
-            inventory: newInventory,
-            habits: state2.habits.map(h =>
-              (h.id === h1Id || h.id === h2Id) ? { ...h, multiplier: fusedMult } : h
-            ),
-            activeEffects: newActiveEffects
-          }));
-
-          const uid = get()._userId;
-          if (uid) {
-            queueInventorySave(uid, () => get().inventory);
-            saveHabits(uid, get().habits).catch(() => { });
-            saveActiveEffects(uid, get().activeEffects).catch(() => { });
-          }
-          get()._pushNotification('item', `🧪 ¡Fusión exitosa! Multiplicador: ×${fusedMult.toFixed(1)}`);
-          return;
-        } else if (item.effectKey === 'mult_boost_two' && Array.isArray(targetHabitId) && targetHabitId.length === 2) {
-          const [h1Id, h2Id] = targetHabitId;
-          const h1 = state.habits.find(h => h.id === h1Id);
-          const h2 = state.habits.find(h => h.id === h2Id);
-
-          if (!h1 || !h2) {
-            get()._pushNotification('item', 'Error: Hábitos no encontrados.');
-            return;
-          }
-
-          set(state2 => ({
-            inventory: newInventory,
-            habits: state2.habits.map(h => {
-              if (h.id === h1Id || h.id === h2Id) {
-                const cap = getHabitMultiplierCap(h.id, state2.activeEffects, h.maxMultiplier ?? 3.0);
-                const newMult = Math.min(cap, parseFloat((h.multiplier + item.effectValue).toFixed(1)));
-                return { ...h, multiplier: newMult };
-              }
-              return h;
-            }),
-          }));
-
-          const uid = get()._userId;
-          if (uid) {
-            queueInventorySave(uid, () => get().inventory);
-            saveHabits(uid, get().habits).catch(() => { });
-          }
-          get()._pushNotification('item', `💧 ¡Gota de Esfuerzo aplicada! +${item.effectValue} a 2 hábitos.`);
-          return;
-        } else if (item.effectKey === 'phoenix_restore' && targetHabitId) {
-          const targetHabit = state.habits.find(h => h.id === targetHabitId);
-
-          if (!targetHabit) {
-            get()._pushNotification('item', 'Hábito no encontrado.');
-            return;
-          }
-
-          if ((targetHabit.multiplier ?? 1) >= 3) {
-            get()._pushNotification('item', 'Este hábito ya tiene multiplicador ×3 o superior.');
-            return;
-          }
-
-          // Establecer multiplicador a 3.0
-          set(state2 => ({
-            inventory: newInventory,
-            habits: state2.habits.map(h =>
-              h.id === targetHabitId ? { ...h, multiplier: 3.0 } : h
-            ),
-            activeEffects: [...state2.activeEffects, {
-              key: 'phoenix_bonus',
-              value: 2, // multiplicador de puntos
-              targetHabitId,
-              usesRemaining: 5,
-              itemName: item.name,
-            }],
-          }));
-
-          const uid = get()._userId;
-          if (uid) {
-            queueInventorySave(uid, () => get().inventory);
-            const updatedHabit = get().habits.find(h => h.id === targetHabitId);
-            if (updatedHabit) saveHabit(uid, updatedHabit).catch(() => { });
-            saveActiveEffects(uid, get().activeEffects).catch(() => { });
-          }
-        } else if (item.effectKey === 'next_point_boost') {
-          // Efecto global: se aplica al próximo hábito completado
-          set(state2 => ({
-            inventory: newInventory,
-            activeEffects: [...state2.activeEffects, {
-              key: 'next_point_boost',
-              value: item.effectValue,
-              itemName: item.name,
-            }],
-          }));
-          const uid = get()._userId;
-          if (uid) {
-            queueInventorySave(uid, () => get().inventory);
-            saveActiveEffects(uid, get().activeEffects).catch(() => { });
-          }
-          get()._pushNotification('item', `${item.icon} ${item.name} activado! Se multiplicarán los puntos de tu próxima completación.`);
-        } else if (item.effectKey === 'next_point_boost_target' && targetHabitId) {
-          // Efecto dirigido: se aplica solo al hábito seleccionado
-          set(state2 => ({
-            inventory: newInventory,
-            activeEffects: [...state2.activeEffects.filter(e => !(e.key === 'next_point_boost_target' && e.targetHabitId === targetHabitId)), {
-              key: 'next_point_boost_target',
-              value: item.effectValue,
-              targetHabitId,
-              itemName: item.name,
-            }],
-          }));
-          const uid = get()._userId;
-          if (uid) {
-            queueInventorySave(uid, () => get().inventory);
-            saveActiveEffects(uid, get().activeEffects).catch(() => { });
-          }
-          const habitName = get().habits.find(h => h.id === targetHabitId)?.name ?? 'hábito';
-          get()._pushNotification('item_use', `${item.icon} ${item.name} activado en "${habitName}"! Los puntos de la próxima completación se multiplicarán por 1.5.`, null, {
-            itemName: item.name,
-            itemIcon: item.icon,
-            targetHabitName: habitName
-          });
-        } else if (item.effectKey === 'void_exchange') {
-          const currentQty = (state.inventory.find(i => i.itemId === itemId)?.qty ?? 0) + 1;
-          if (quantity > currentQty) {
-            get()._pushNotification('item', 'No tienes suficientes Piedras del Vacío.');
-            return;
-          }
-
-          const rarityMap = { 2: 'common', 4: 'rare', 6: 'epic', 10: 'legendary' };
-          const rarity = rarityMap[quantity] || 'common';
-
-          const itemsOfRarity = getAllItems(itemsCatalog).filter(i => i.rarity === rarity && i.id !== 'void_stone');
-          if (itemsOfRarity.length === 0) {
-            get()._pushNotification('item', 'No hay objetos de esta rareza disponibles.');
-            return;
-          }
-
-          const randomItem = itemsOfRarity[Math.floor(Math.random() * itemsOfRarity.length)];
-
-          const stonesToRemove = quantity - 1;
-          const finalInventory = stonesToRemove > 0
-            ? newInventory.map(i => i.itemId === itemId ? { ...i, qty: i.qty - stonesToRemove } : i).filter(i => i.qty > 0)
-            : newInventory;
-
-          const randomExistingQty = finalInventory.find(i => i.itemId === randomItem.id)?.qty ?? 0;
-          const mergedInventory = finalInventory
-            .filter(i => i.itemId !== randomItem.id)
-            .concat({ itemId: randomItem.id, qty: randomExistingQty + 1 })
-            .filter(i => i.qty > 0);
-
-          set(state2 => ({
-            inventory: mergedInventory,
-          }));
-
-          const uid = get()._userId;
-          if (uid) queueInventorySave(uid, () => get().inventory);
-
-          get()._pushNotification('item_use', `✨ Has recibido: ${randomItem.icon} ${randomItem.name}!`, randomItem.id, {
-            itemName: item.name,
-            itemIcon: item.icon,
-            receivedItemName: randomItem.name,
-            receivedItemIcon: randomItem.icon
-          });
-        }
-        // Handle targeted effects using generic system
-        else if (requiresTargeting(item.effectKey) && targetHabitId) {
-          const targetedEffect = createTargetedEffect(item, targetHabitId);
-          set(state2 => ({
-            inventory: newInventory,
-            activeEffects: [...state2.activeEffects, targetedEffect],
-          }));
-          const uid = get()._userId;
-          if (uid) {
-            queueInventorySave(uid, () => get().inventory);
-            saveActiveEffects(uid, get().activeEffects).catch(() => { });
-          }
-          const habitName = get().habits.find(h => h.id === targetHabitId)?.name ?? 'hábito';
-          get()._pushNotification('item_use', `${item.icon} ${item.name} usado en "${habitName}"!`, null, {
-            itemName: item.name,
-            itemIcon: item.icon,
-            targetHabitName: habitName
-          });
-        } else {
-          set({ inventory: newInventory });
-          const uid = get()._userId;
-          if (uid) queueInventorySave(uid, () => get().inventory);
-          get()._pushNotification('item_use', `${item.icon} ${item.name} usado!`, null, {
-            itemName: item.name,
-            itemIcon: item.icon
-          });
+      set(changes);
+      const uid = state._userId;
+      if (uid) {
+        queueInventorySave(uid, () => get().inventory);
+        if (changes.activeEffects) saveActiveEffects(uid, changes.activeEffects).catch(() => {});
+        if (changes.habits) {
+          const updated = changes.habits.filter((h, i) => h !== state.habits[i]);
+          saveHabits(uid, updated).catch(() => {});
         }
       }
+
+      const message = reward
+        ? `Has recibido: ${reward.icon} ${reward.name}`
+        : `${item.icon} ${item.name} activado${targetName ? `: ${targetName}` : ''}.`;
+      state._pushNotification('item_use', message, reward?.id ?? null);
+      return true;
     },
 
     grantItem(itemId) {
@@ -1982,492 +1037,151 @@ const useGameStore = create(
       );
     },
 
-    _purgeExpiredEffects() {
-      const now = new Date();
+    _refreshItemPeriods() {
       const state = get();
-      const purged = state.activeEffects.filter(e =>
-        !e.expiresAt || new Date(e.expiresAt) > now
-      );
-      set({ activeEffects: purged });
-      const uid = get()._userId;
-      if (uid && purged.length !== state.activeEffects.length) saveActiveEffects(uid, purged).catch(() => { });
+      const today = getTodayKey();
+      if (state._processedThrough && state._processedThrough !== today) {
+        state._processExpiredHabits();
+        set({ _processedThrough: today });
+      }
+      state._purgeExpiredEffects();
     },
 
+    _purgeExpiredEffects() {
+      const state = get();
+      const activeEffects = state._getActiveEffects();
+      if (activeEffects.length === state.activeEffects.length) return;
+
+      const scroll = state.activeEffects.find(e => e.key === 'synergy' && !activeEffects.includes(e));
+      const uid = state._userId;
+      if (!scroll) {
+        set({ activeEffects });
+        if (uid) saveActiveEffects(uid, activeEffects).catch(() => {});
+        return;
+      }
+
+      // Los puntos de actividad ya se entregaron al registrar cada hábito.
+      // Redondear únicamente el extra, una vez para todo el periodo.
+      const { ids, percent, bonus } = getSynergyReward(scroll);
+      const { finalLevel, finalPoints, rewards } = resolveJourneyProgress({
+        level: state.level,
+        points: state.points,
+        earnedPoints: bonus,
+        unlockedStories: state.unlockedStories,
+        pickJourneyItemChoices: state._pickJourneyRewards,
+      });
+      const profile = {
+        level: finalLevel,
+        points: finalPoints,
+        lifetimePoints: state.lifetimePoints + bonus,
+      };
+      set({
+        ...profile,
+        activeEffects,
+        journeyRewardQueue: [...state.journeyRewardQueue, ...rewards],
+      });
+      if (uid) {
+        saveActiveEffects(uid, activeEffects, { ...profile, expiresAt: scroll.expiresAt })
+          .catch(() => {
+            if (get()._userId === uid) get()._pushNotification('item', 'No se pudo guardar la bonificación de Sinergia.');
+          });
+        for (const reward of rewards) {
+          if (reward.story) saveStory(uid, reward.journeyNumber, reward.story.id).catch(() => {});
+        }
+      }
+      const names = ids.map(id => state.habits.find(h => h.id === id)?.name ?? 'Hábito eliminado');
+      get()._pushNotification('item', `Pergamino de Sinergia: ${names.join(', ') || 'sin hábitos completados'}. +${percent} %: ${bonus} puntos adicionales.`, 'xp_scroll');
+      if (bonus) get()._checkAchievements();
+    },
+
+    // Un único orden cronológico: una falta semanal del domingo debe gastar
+    // la marca global antes que un incumplimiento diario del lunes.
     _processExpiredHabits() {
       const state = get();
       const today = getTodayKey();
+      const monday = getWeekStart(today);
+      const periods = [];
+      const habits = [...state.habits];
+      const history = { ...state.history };
+      const entries = [];
+      let effects = state.activeEffects;
+      let hasWeeklyTargets = false;
 
-      const isCompletedStatus = (status) =>
-        status === 'completed' || status === 'partial' || status === 'over';
-
-      const failedEntries = [];
-      const updatedHabits = [...state.habits];
-      const newHistory = { ...state.history };
-      const activeEffects = state._getActiveEffects();
-      let nextActiveEffects = [...activeEffects];
-      let removedGemCount = 0;
-      let hadNormalizationAdjustments = false;
-      const expiredFusionHabitNames = [];
-
-      // Helper: aplica fusión periódica si el efecto está activo y es día tick.
-      // Devuelve { habit (actualizado), expired (bool) }.
-      const applyPeriodicFusion = (habit, dateObj, units) => {
-        const fusionEffect = nextActiveEffects.find(
-          e => e.key === 'fusion_degradation' && e.targetHabitId === habit.id
-        );
-        if (!fusionEffect) return { habit, expired: false };
-        const isTick = get()._shouldDegradeFusionToday(habit, fusionEffect, dateObj);
-        const effectiveUnits = isTick ? units : 0;
-        const decay = applyFusionDecay(habit, fusionEffect, effectiveUnits);
-        if (decay.applied) {
-          const updated = { ...habit, multiplier: decay.newMult };
-          if (decay.effectEnded) {
-            nextActiveEffects = nextActiveEffects.filter(e => e !== fusionEffect);
-            expiredFusionHabitNames.push(habit.name);
-            return { habit: updated, expired: true };
-          }
-          return { habit: updated, expired: false };
+      habits.forEach((habit, index) => {
+        const byQuantity = Boolean(habit.weeklyTimesTarget);
+        if (byQuantity && state.lastWeeklyProcessDate >= monday) return;
+        if (habit.periodicity === 'weekly_times' && !byQuantity) return;
+        if (byQuantity) hasWeeklyTargets = true;
+        const weekly = byQuantity || habit.periodicity === 'weekly';
+        const monthly = !weekly && habit.periodicity === 'monthly';
+        const created = habit.createdAt ? formatDateKey(new Date(habit.createdAt)) : getYesterdayKey();
+        const fusion = effects.find(e => e.key === 'fusion_degradation' && e.targetHabitId === habit.id);
+        let start = weekly ? getWeekStart(created) : monthly ? getMonthStart(created) : created;
+        if (byQuantity && state.lastWeeklyProcessDate && start < state.lastWeeklyProcessDate) {
+          start = state.lastWeeklyProcessDate;
         }
-        if (decay.effectEnded) {
-          // Efecto latente — limpiar.
-          nextActiveEffects = nextActiveEffects.filter(e => e !== fusionEffect);
-          expiredFusionHabitNames.push(habit.name);
-          return { habit, expired: true };
-        }
-        return { habit, expired: false };
-      };
-
-      const hasFusionEffect = (habitId) =>
-        nextActiveEffects.some(e => e.key === 'fusion_degradation' && e.targetHabitId === habitId);
-
-      for (const habit of state.habits) {
-        if (habit.periodicity === 'weekly_times') continue;
-
-        const habitCreatedDate = new Date(habit.createdAt);
-        habitCreatedDate.setHours(0, 0, 0, 0);
-        const todayDate = new Date(today + 'T12:00:00');
-
-        if (habit.periodicity === 'daily' || habit.periodicity === 'custom') {
-          const yesterday = new Date(todayDate);
-          yesterday.setDate(yesterday.getDate() - 1);
-
-          for (let d = new Date(habitCreatedDate); d <= yesterday; d.setDate(d.getDate() + 1)) {
-            const dateStr = formatDateKey(d);
-            const isDueDate = habit.periodicity === 'daily'
-              ? true
-              : isHabitDueOnDate(habit, dateStr, newHistory);
-            if (!isDueDate) continue;
-
-            const dayStatus = newHistory[dateStr]?.[habit.id];
-
-            const dateObj = new Date(dateStr + 'T12:00:00');
-
-            if (habit.periodicity === 'daily' && !isCompletedStatus(dayStatus) && dayStatus !== 'failed') {
-              if (!newHistory[dateStr]) newHistory[dateStr] = {};
-              newHistory[dateStr][habit.id] = 'failed';
-              failedEntries.push({ habitId: habit.id, date: dateStr, status: 'failed' });
-
-              const habitIndex = updatedHabits.findIndex(h => h.id === habit.id);
-              if (habitIndex !== -1) {
-                const currentHabit = updatedHabits[habitIndex];
-
-                // FUSIÓN PRIMERO, luego fallo (spec: penalizaciones independientes y aditivas).
-                const { habit: postFusion } = applyPeriodicFusion(currentHabit, dateObj, 1);
-                let { newMult, consumedKey } = calcMultiplierOnFail(postFusion, nextActiveEffects);
-
-                // Consume shield if used
-                if (consumedKey) {
-                  const effectToConsume = nextActiveEffects.find(e => e.key === consumedKey);
-                  if (effectToConsume) {
-                    nextActiveEffects = nextActiveEffects.filter(e => e !== effectToConsume);
-                  }
-                }
-
-                const gemLoss = removeGemIfLostThreshold(nextActiveEffects, currentHabit.id, newMult);
-                nextActiveEffects = gemLoss.effects;
-                if (gemLoss.removed) removedGemCount += 1;
-
-                const dynamicCapLoss = removeDynamicCapIfLostThreshold(nextActiveEffects, currentHabit.id, newMult);
-                if (dynamicCapLoss.removed) {
-                  nextActiveEffects = dynamicCapLoss.effects;
-                  get()._pushNotification('item', `⚠️ El límite dinámico del Token de Maestría se ha perdido para "${currentHabit.name}".`);
-                }
-
-                updatedHabits[habitIndex] = {
-                  ...updatedHabits[habitIndex],
-                  multiplier: newMult,
-                  streak: 0
-                };
-              }
-            } else {
-              // Día sin fallo (completado o no debido): aplicar fusión periódica si tick day.
-              const habitIndex = updatedHabits.findIndex(h => h.id === habit.id);
-              if (habitIndex !== -1 && hasFusionEffect(habit.id)) {
-                const currentHabit = updatedHabits[habitIndex];
-                const { habit: postFusion } = applyPeriodicFusion(currentHabit, dateObj, 1);
-                if (postFusion.multiplier !== currentHabit.multiplier) {
-                  updatedHabits[habitIndex] = { ...currentHabit, multiplier: postFusion.multiplier };
-                  hadNormalizationAdjustments = true;
-                }
-              }
-            }
-
-            // Normalización para hábitos SIN fusión (gemas/tokens que cambien max).
-            if (!hasFusionEffect(habit.id)) {
-              const habitIndex = updatedHabits.findIndex(h => h.id === habit.id);
-              if (habitIndex !== -1) {
-                const currentHabit = updatedHabits[habitIndex];
-                const normalizedMult = normalizeMultiplierToHabitMax(currentHabit, 1, currentHabit.multiplier);
-                if (normalizedMult !== currentHabit.multiplier) {
-                  updatedHabits[habitIndex] = {
-                    ...currentHabit,
-                    multiplier: normalizedMult,
-                  };
-                  hadNormalizationAdjustments = true;
-                }
-              }
-            }
+        const cursor = localCalendarDate(start);
+        while (start < today) {
+          const end = weekly ? getWeekEnd(start) : monthly ? getMonthEnd(start) : start;
+          if (end >= today) break;
+          const dates = [];
+          while (start <= end) {
+            if (start >= created) dates.push(start);
+            cursor.setDate(cursor.getDate() + 1);
+            start = formatDateKey(cursor);
           }
-        } else if (habit.periodicity === 'weekly') {
-          let currentWeekStart = getWeekStart(formatDateKey(habitCreatedDate));
-          let currentWeekStartDate = new Date(currentWeekStart + 'T12:00:00');
-          const todayWeekStart = getWeekStart(today);
-          const todayWeekStartDate = new Date(todayWeekStart + 'T12:00:00');
-
-          while (currentWeekStartDate <= todayWeekStartDate) {
-            const weekEnd = getWeekEnd(currentWeekStart);
-            const weekEndDate = new Date(weekEnd + 'T12:00:00');
-            const now = new Date();
-
-            if (now >= weekEndDate) {
-              // FUSIÓN PERIÓDICA (1 unidad/semana para weekly simple).
-              // Si hay fusión activa, sustituye a normalize.
-              const habitIndex = updatedHabits.findIndex(h => h.id === habit.id);
-              if (habitIndex !== -1) {
-                const currentHabit = updatedHabits[habitIndex];
-                const fusionEff = nextActiveEffects.find(e => e.key === 'fusion_degradation' && e.targetHabitId === currentHabit.id);
-                if (fusionEff) {
-                  const decay = applyFusionDecay(currentHabit, fusionEff, 1);
-                  if (decay.applied) {
-                    updatedHabits[habitIndex] = { ...currentHabit, multiplier: decay.newMult };
-                    hadNormalizationAdjustments = true;
-                    if (decay.effectEnded) {
-                      nextActiveEffects = nextActiveEffects.filter(e => e !== fusionEff);
-                      expiredFusionHabitNames.push(currentHabit.name);
-                    }
-                  } else if (decay.effectEnded) {
-                    nextActiveEffects = nextActiveEffects.filter(e => e !== fusionEff);
-                    expiredFusionHabitNames.push(currentHabit.name);
-                  }
-                } else {
-                  const normalizedMult = normalizeMultiplierToHabitMax(currentHabit, 1, currentHabit.multiplier);
-                  if (normalizedMult !== currentHabit.multiplier) {
-                    updatedHabits[habitIndex] = { ...currentHabit, multiplier: normalizedMult };
-                    hadNormalizationAdjustments = true;
-                  }
-                }
-              }
-
-              const wasAlreadyFailed = (newHistory[weekEnd]?.[habit.id] === 'failed');
-              if (!wasAlreadyFailed && !isHabitCompletedThisPeriod(habit, weekEnd, newHistory)) {
-                if (!newHistory[weekEnd]) newHistory[weekEnd] = {};
-                newHistory[weekEnd][habit.id] = 'failed';
-                failedEntries.push({ habitId: habit.id, date: weekEnd, status: 'failed' });
-
-                const habitIndex2 = updatedHabits.findIndex(h => h.id === habit.id);
-                if (habitIndex2 !== -1) {
-                  // Fusión ya aplicada arriba — habit ya tiene multi post-fusión.
-                  const currentHabit = updatedHabits[habitIndex2];
-                  let { newMult, consumedKey } = calcMultiplierOnFail(currentHabit, nextActiveEffects);
-
-                  if (consumedKey) {
-                    const effectToConsume = nextActiveEffects.find(e => e.key === consumedKey);
-                    if (effectToConsume) {
-                      nextActiveEffects = nextActiveEffects.filter(e => e !== effectToConsume);
-                    }
-                  }
-
-                  const gemLoss = removeGemIfLostThreshold(nextActiveEffects, currentHabit.id, newMult);
-                  nextActiveEffects = gemLoss.effects;
-                  if (gemLoss.removed) removedGemCount += 1;
-                  updatedHabits[habitIndex2] = {
-                    ...updatedHabits[habitIndex2],
-                    multiplier: newMult,
-                    streak: 0
-                  };
-                }
-              }
-            }
-
-            currentWeekStartDate.setDate(currentWeekStartDate.getDate() + 7);
-            currentWeekStart = formatDateKey(currentWeekStartDate);
-          }
-        } else if (habit.periodicity === 'monthly') {
-          let currentMonthStart = getMonthStart(formatDateKey(habitCreatedDate));
-          let currentMonthStartDate = new Date(currentMonthStart + 'T12:00:00');
-          const todayMonthStart = getMonthStart(today);
-          const todayMonthStartDate = new Date(todayMonthStart + 'T12:00:00');
-
-          while (currentMonthStartDate <= todayMonthStartDate) {
-            const monthEnd = getMonthEnd(currentMonthStart);
-            const monthEndDate = new Date(monthEnd + 'T12:00:00');
-            const now = new Date();
-
-            if (now >= monthEndDate) {
-              // FUSIÓN PERIÓDICA (1 unidad/mes). Sustituye a normalize si efecto activo.
-              const habitIndex = updatedHabits.findIndex(h => h.id === habit.id);
-              if (habitIndex !== -1) {
-                const currentHabit = updatedHabits[habitIndex];
-                const fusionEff = nextActiveEffects.find(e => e.key === 'fusion_degradation' && e.targetHabitId === currentHabit.id);
-                if (fusionEff) {
-                  const decay = applyFusionDecay(currentHabit, fusionEff, 1);
-                  if (decay.applied) {
-                    updatedHabits[habitIndex] = { ...currentHabit, multiplier: decay.newMult };
-                    hadNormalizationAdjustments = true;
-                    if (decay.effectEnded) {
-                      nextActiveEffects = nextActiveEffects.filter(e => e !== fusionEff);
-                      expiredFusionHabitNames.push(currentHabit.name);
-                    }
-                  } else if (decay.effectEnded) {
-                    nextActiveEffects = nextActiveEffects.filter(e => e !== fusionEff);
-                    expiredFusionHabitNames.push(currentHabit.name);
-                  }
-                } else {
-                  const normalizedMult = normalizeMultiplierToHabitMax(currentHabit, 1, currentHabit.multiplier);
-                  if (normalizedMult !== currentHabit.multiplier) {
-                    updatedHabits[habitIndex] = { ...currentHabit, multiplier: normalizedMult };
-                    hadNormalizationAdjustments = true;
-                  }
-                }
-              }
-
-              const wasAlreadyFailed = (newHistory[monthEnd]?.[habit.id] === 'failed');
-              if (!wasAlreadyFailed && !isHabitCompletedThisPeriod(habit, monthEnd, newHistory)) {
-                if (!newHistory[monthEnd]) newHistory[monthEnd] = {};
-                newHistory[monthEnd][habit.id] = 'failed';
-                failedEntries.push({ habitId: habit.id, date: monthEnd, status: 'failed' });
-
-                const habitIndex2 = updatedHabits.findIndex(h => h.id === habit.id);
-                if (habitIndex2 !== -1) {
-                  const currentHabit = updatedHabits[habitIndex2];
-                  let { newMult, consumedKey } = calcMultiplierOnFail(currentHabit, nextActiveEffects);
-
-                  if (consumedKey) {
-                    const effectToConsume = nextActiveEffects.find(e => e.key === consumedKey);
-                    if (effectToConsume) {
-                      nextActiveEffects = nextActiveEffects.filter(e => e !== effectToConsume);
-                    }
-                  }
-
-                  const gemLoss = removeGemIfLostThreshold(nextActiveEffects, currentHabit.id, newMult);
-                  nextActiveEffects = gemLoss.effects;
-                  if (gemLoss.removed) removedGemCount += 1;
-                  updatedHabits[habitIndex2] = {
-                    ...updatedHabits[habitIndex2],
-                    multiplier: newMult,
-                    streak: 0
-                  };
-                }
-              }
-            }
-
-            currentMonthStartDate.setMonth(currentMonthStartDate.getMonth() + 1);
-            currentMonthStart = formatDateKey(currentMonthStartDate);
-          }
-        }
-      }
-
-      if (failedEntries.length === 0 && !hadNormalizationAdjustments && expiredFusionHabitNames.length === 0) return;
-
-      set({
-        habits: updatedHabits,
-        history: newHistory,
-        activeEffects: nextActiveEffects,
-      });
-
-      const uid = get()._userId;
-      if (uid) {
-        saveHabits(uid, updatedHabits).catch(() => { });
-        if (failedEntries.length > 0) saveHabitEntries(uid, failedEntries).catch(() => { });
-        if (nextActiveEffects.length !== state.activeEffects.length) saveActiveEffects(uid, nextActiveEffects).catch(() => { });
-      }
-
-      if (failedEntries.length > 0) {
-        const uniqueFailedHabits = [...new Set(failedEntries.map(e => e.habitId))];
-        const message = uniqueFailedHabits.length === 1
-          ? `Hábito marcado como fallido automáticamente`
-          : `${uniqueFailedHabits.length} hábitos marcados como fallidos automáticamente`;
-        get()._pushNotification('auto_fail', message);
-      }
-      if (removedGemCount > 0) {
-        get()._pushNotification('item', `💠 ${removedGemCount} gema(s) de multiplicador se perdieron por bajar de ×3.0.`);
-      }
-      for (const name of expiredFusionHabitNames) {
-        get()._pushNotification('item', `✨ El efecto de fusión ha terminado para "${name}".`);
-      }
-      if (failedEntries.length > 0) {
-        get()._recalcGlobalStreak();
-      }
-    },
-
-    _processWeeklyHabits() {
-      const state = get();
-      const today = getTodayKey();
-      const todayDate = new Date(today + 'T12:00:00');
-
-      // Solo procesar los lunes
-      if (todayDate.getDay() !== 1) return;
-
-      // Ya procesamos esta semana
-      if (state.lastWeeklyProcessDate === today) return;
-
-      // Obtener hábitos de objetivo semanal (incluye legacy con periodicidad custom)
-      const weeklyHabits = state.habits.filter(h => h.weeklyTimesTarget);
-      if (weeklyHabits.length === 0) return;
-
-      const yesterday = getYesterdayKey();
-      const lastWeekStart = getWeekStart(yesterday);
-      const activeEffects = state._getActiveEffects();
-      let nextActiveEffects = [...activeEffects];
-      let removedGemCount = 0;
-
-      const newHistory = { ...state.history };
-      const updatedHabits = [...state.habits];
-      let hasChanges = false;
-      let hadNormalizationAdjustments = false;
-      const expiredFusionHabitNames = [];
-
-      weeklyHabits.forEach(habit => {
-        const completions = getWeekCompletions(habit.id, state.history, yesterday);
-        const target = habit.weeklyTimesTarget;
-        const periodicUnits = Math.max(1, Number(target) || 1);
-
-        const habitIndex = updatedHabits.findIndex(h => h.id === habit.id);
-        if (habitIndex !== -1) {
-          const currentHabit = updatedHabits[habitIndex];
-          // FUSIÓN PERIÓDICA (units = weeklyTimesTarget). Sustituye a normalize si efecto activo.
-          const fusionEff = nextActiveEffects.find(e => e.key === 'fusion_degradation' && e.targetHabitId === currentHabit.id);
-          if (fusionEff) {
-            const decay = applyFusionDecay(currentHabit, fusionEff, periodicUnits);
-            if (decay.applied) {
-              updatedHabits[habitIndex] = { ...currentHabit, multiplier: decay.newMult };
-              hadNormalizationAdjustments = true;
-              if (decay.effectEnded) {
-                nextActiveEffects = nextActiveEffects.filter(e => e !== fusionEff);
-                expiredFusionHabitNames.push(currentHabit.name);
-              }
-            } else if (decay.effectEnded) {
-              nextActiveEffects = nextActiveEffects.filter(e => e !== fusionEff);
-              expiredFusionHabitNames.push(currentHabit.name);
-            }
-          } else {
-            const normalizedMult = normalizeMultiplierToHabitMax(currentHabit, periodicUnits, currentHabit.multiplier);
-            if (normalizedMult !== currentHabit.multiplier) {
-              updatedHabits[habitIndex] = {
-                ...currentHabit,
-                multiplier: normalizedMult,
-              };
-              hadNormalizationAdjustments = true;
-            }
-          }
-        }
-
-        if (completions < target) {
-          const missedCount = target - completions;
-          const penaltyPerMiss = 0.4;
-          const totalPenalty = penaltyPerMiss * missedCount;
-
-          // Calcular nuevo multiplicador con penalización y escudos
-          const currentHabit = habitIndex !== -1 ? updatedHabits[habitIndex] : habit;
-          let newMult = currentHabit.multiplier;
-          const shield = nextActiveEffects.find(e => e.key === 'golden_shield') ||
-            nextActiveEffects.find(e => e.key === 'streak_shield') ||
-            nextActiveEffects.find(e => e.key === 'balance_shield');
-
-          if (shield) {
-            if (shield.key === 'golden_shield') {
-              newMult = parseFloat((currentHabit.multiplier + 0.2).toFixed(1));
-            }
-            // Solo consumir si no es balance_shield (que es temporal por días, no por usos)
-            if (shield.key !== 'balance_shield') {
-              nextActiveEffects = nextActiveEffects.filter(e => e !== shield);
-            }
-          } else {
-            const penaltyEffect = nextActiveEffects.find(e => e.key === 'reduced_penalty');
-            const actualPenalty = penaltyEffect ? (penaltyEffect.value * missedCount) : totalPenalty;
-            newMult = Math.max(1.0, parseFloat((currentHabit.multiplier - actualPenalty).toFixed(1)));
-          }
-
-          const gemLoss = removeGemIfLostThreshold(nextActiveEffects, habit.id, newMult);
-          nextActiveEffects = gemLoss.effects;
-          if (gemLoss.removed) removedGemCount += 1;
-
-          const dynamicCapLoss = removeDynamicCapIfLostThreshold(nextActiveEffects, habit.id, newMult);
-          if (dynamicCapLoss.removed) {
-            nextActiveEffects = dynamicCapLoss.effects;
-            get()._pushNotification('item', `⚠️ El límite dinámico del Token de Maestría se ha perdido para "${habit.name}".`);
-          }
-
-          // Marcar todos los días de la semana pasada como failed (para registro)
-          for (let i = 0; i < 7; i++) {
-            const d = new Date(lastWeekStart + 'T12:00:00');
-            d.setDate(d.getDate() + i);
-            const dateKey = formatDateKey(d);
-            if (!newHistory[dateKey]) newHistory[dateKey] = {};
-            if (!newHistory[dateKey][habit.id]) {
-              newHistory[dateKey][habit.id] = 'failed';
-              hasChanges = true;
-            }
-          }
-
-          // Actualizar el hábito
-          if (habitIndex !== -1) {
-            updatedHabits[habitIndex] = {
-              ...updatedHabits[habitIndex],
-              multiplier: newMult,
-              streak: 0
-            };
+          if (!weekly && !monthly && !isHabitDueOnDate(habit, end, history)) continue;
+          const pending = dates.every(day => !history[day]?.[habit.id]);
+          if (byQuantity || pending || fusion) {
+            periods.push({ index, end, dates, pending });
           }
         }
       });
 
-      if (hasChanges || hadNormalizationAdjustments || expiredFusionHabitNames.length > 0 || weeklyHabits.some(h => {
-        const completions = getWeekCompletions(h.id, state.history, yesterday);
-        return completions < h.weeklyTimesTarget;
-      })) {
-        set({
-          habits: updatedHabits,
-          history: newHistory,
-          activeEffects: nextActiveEffects,
-          lastWeeklyProcessDate: today
-        });
-        // Persistir en BD (fire & forget)
-        const uid = get()._userId;
-        if (uid) {
-          saveHabits(uid, updatedHabits).catch(() => { });
-          // Persistir todas las entradas 'failed' añadidas
-          const entries = [];
-          for (const [date, dayMap] of Object.entries(newHistory)) {
-            for (const [habitId, status] of Object.entries(dayMap)) {
-              if (status === 'failed') entries.push({ habitId, date, status });
-            }
-          }
-          if (entries.length) saveHabitEntries(uid, entries).catch(() => { });
-          if (nextActiveEffects.length !== state.activeEffects.length) saveActiveEffects(uid, nextActiveEffects).catch(() => { });
-          saveProfile(uid, { level: get().level, points: get().points, lifetimePoints: get().lifetimePoints, globalStreak: get().globalStreak, lastWeeklyProcessDate: today }).catch(() => { });
+      periods.sort((a, b) => a.end.localeCompare(b.end));
+      for (const { index, end, dates, pending } of periods) {
+        const result = closeFusionPeriod(habits[index], effects, end, state._pushNotification);
+        habits[index] = result.habit;
+        effects = result.effects;
+        const { id, weeklyTimesTarget } = habits[index];
+        let misses = pending ? 1 : 0;
+        if (weeklyTimesTarget) {
+          const completed = getWeekCompletions(id, history, end);
+          const alreadyFailed = dates.filter(day => history[day]?.[id] === 'failed').length;
+          misses = weeklyTimesTarget - completed - alreadyFailed;
         }
-        get()._recalcGlobalStreak();
-        get()._pushNotification('weekly_review', 'Resumen semanal de hábitos procesado');
-        if (removedGemCount > 0) {
-          get()._pushNotification('item', `💠 ${removedGemCount} gema(s) de multiplicador se perdieron por bajar de ×3.0.`);
+        if (misses <= 0) continue;
+        for (const day of weeklyTimesTarget ? dates : [end]) {
+          if (history[day]?.[id]) continue;
+          history[day] = { ...history[day], [id]: 'failed' };
+          entries.push({ habitId: id, date: day, status: 'failed' });
         }
-        for (const name of expiredFusionHabitNames) {
-          get()._pushNotification('item', `✨ El efecto de fusión ha terminado para "${name}".`);
+        const failedAt = localCalendarDate(end).setHours(23, 59, 59, 999);
+        for (let i = 0; i < misses; i++) {
+          const failure = resolveFailure(habits[index], effects, state._pushNotification, failedAt);
+          habits[index] = failure.habit;
+          effects = failure.effects;
         }
-      } else {
-        set({ lastWeeklyProcessDate: today });
-        const uid = get()._userId;
-        if (uid) saveProfile(uid, { level: get().level, points: get().points, lifetimePoints: get().lifetimePoints, globalStreak: get().globalStreak, lastWeeklyProcessDate: today }).catch(() => { });
+      }
+
+      const changed = entries.length || effects !== state.activeEffects || habits.some((h, i) => h !== state.habits[i]);
+      if (!changed && !hasWeeklyTargets) return;
+      set({ habits, history, activeEffects: effects, ...(hasWeeklyTargets && { lastWeeklyProcessDate: monday }) });
+      const uid = state._userId;
+      if (uid && changed) {
+        saveHabits(uid, habits).catch(() => {});
+        if (entries.length) saveHabitEntries(uid, entries).catch(() => {});
+        if (effects !== state.activeEffects) saveActiveEffects(uid, effects).catch(() => {});
+      }
+      // El recálculo persiste también la fecha de revisión, aunque no haya fallos.
+      if (hasWeeklyTargets || entries.length) state._recalcGlobalStreak();
+      if (hasWeeklyTargets && changed) {
+        state._pushNotification('weekly_review', 'Resumen semanal de hábitos procesado');
+      } else if (entries.length) {
+        const count = new Set(entries.map(e => e.habitId)).size;
+        state._pushNotification('auto_fail', count === 1
+          ? 'Hábito marcado como fallido automáticamente'
+          : `${count} hábitos marcados como fallidos automáticamente`);
       }
     },
 
@@ -2506,59 +1220,6 @@ const useGameStore = create(
 
     clearStreakReward() {
       set({ streakReward: null });
-    },
-
-    // ── FUSION LOGIC ───────────────────────────────────────────────
-    _shouldDegradeFusionToday(habit, fusionEffect, dateObj) {
-      const info = fusionEffect.habitPeriodicityInfo;
-      if (!info) return false;
-
-      const dayOfWeek = dateObj.getDay(); // 0=Dom, 1=Lun...
-
-      switch (info.periodicity) {
-        case 'daily':
-          return true;
-        case 'weekly':
-          if (info.weeklyTimesTarget) {
-            // Distribuir según el target semanal
-            const target = info.weeklyTimesTarget;
-            const degradationDays = {
-              1: [1], // Lun
-              2: [1, 4], // Lun, Jue
-              3: [1, 3, 5], // Lun, Mie, Vie
-              4: [1, 2, 4, 5], // Lun, Mar, Jue, Vie
-              5: [1, 2, 3, 4, 5], // Lun-Vie
-              6: [1, 2, 3, 4, 5, 6], // Lun-Sab
-              7: [0, 1, 2, 3, 4, 5, 6] // Todos
-            };
-            const activeDays = degradationDays[target] || [1, 3, 5];
-            return activeDays.includes(dayOfWeek);
-          }
-          return dayOfWeek === 1; // Solo lunes para semanal simple
-        case 'monthly':
-          return dateObj.getDate() === 1; // Primero de mes
-        case 'custom':
-          // Reutilizar lógica de isHabitDueOnDate si es posible o imitarla
-          if (info.customDays) {
-            const days = info.customDays.split(',').map(Number);
-            return days.includes(dayOfWeek === 0 ? 7 : dayOfWeek);
-          }
-          if (info.customInterval) {
-            const created = new Date(habit.createdAt);
-            created.setHours(0, 0, 0, 0);
-            const current = new Date(dateObj);
-            current.setHours(0, 0, 0, 0);
-            const diffDays = Math.floor((current - created) / (1000 * 60 * 60 * 24));
-            return diffDays % info.customInterval === 0;
-          }
-          return true;
-        default:
-          return true;
-      }
-    },
-
-    _processFusionDegradation() {
-      return;
     },
 
     // === SELECCIÓN ALEATORIA DE RECOMPENSAS ===
@@ -3078,8 +1739,6 @@ const useGameStore = create(
       let bonusMult = 1;
       if (activeEffects.some(e => e.key === 'double_points')) bonusMult *= 2;
       if (activeEffects.some(e => e.key === 'triple_points')) bonusMult *= 3;
-      const nextTripleEffect = activeEffects.find(e => e.key === 'next_triple');
-      if (nextTripleEffect) bonusMult *= 3;
 
       const earned = Math.round(basePoints * bonusMult);
       const newPoints = state.points + earned;

@@ -5,7 +5,7 @@
  * - Nombre y icono del objeto/efecto
  * - Rareza del efecto
  * - Descripción del efecto
- * - Valor numérico si aplica
+ * - Cargas restantes y progreso de Sinergia
  * - Tiempo restante (para efectos temporales)
  * - Fecha de expiración
  * 
@@ -18,6 +18,7 @@
  */
 import { createPortal } from 'react-dom';
 import useGameStore from '../../store/gameStore.js';
+import { getSynergyReward } from '../../utils/gameLogic.js';
 import { findItemByEffect, getItemById, RARITY_COLORS } from '../../lib/itemsCatalog.js';
 
 /**
@@ -49,12 +50,10 @@ function getEffectDescription(itemsCatalog, effect) {
 
   switch (effect.key) {
     case 'double_points': return 'Duplica todos los puntos ganados.';
-    case 'next_triple': return effect.targetHabitId
-      ? `Triplica los puntos del hábito objetivo en su próxima completación.`
-      : 'Triplica los puntos del próximo hábito completado.';
+    case 'next_triple': return 'Triplica los puntos del próximo registro de actividad.';
     case 'global_mult_boost': return 'Aumenta todos los multiplicadores.';
     case 'streak_shield': return 'Protege tu multiplicador de una penalización.';
-    case 'golden_shield': return 'El siguiente fallo no penaliza y suma +0.2.';
+    case 'golden_boost': return 'Aumenta la base en +0,4 por cumplimiento hasta su límite.';
     case 'reduced_penalty': return 'Reduce la penalización por fallo.';
     default: return effect.key;
   }
@@ -101,10 +100,22 @@ function daysLeftUntil(expiresAt) {
   return Math.max(0, Math.ceil((end - now) / (1000 * 60 * 60 * 24)));
 }
 
+const SynergyProgress = ({ effect }) => {
+  const { ids, percent, points, bonus } = getSynergyReward(effect);
+  return (
+    <div className="space-y-2 rounded border border-quest-gold/40 p-3 text-[10px] font-pixel">
+      <p className="text-quest-gold">Hábitos distintos: {ids.length} · +{percent} %</p>
+      <progress className="w-full accent-quest-gold" aria-label="Bonificación de Sinergia" max={100} value={percent} />
+      <p>Puntos acumulados: {points}</p>
+      <p className="text-quest-cyan">Extra estimado al vencer: +{bonus} pts</p>
+    </div>
+  );
+};
+
 export default function ActiveEffectModal({ effect, onClose }) {
-  if (!effect) return null;
   const itemsCatalog = useGameStore(s => s.itemsCatalog ?? {});
   const habits = useGameStore(s => s.habits ?? []);
+  if (!effect) return null;
 
   const instances = getEffectInstances(effect);
   const primary = instances[0];
@@ -131,12 +142,6 @@ export default function ActiveEffectModal({ effect, onClose }) {
     ? Math.max(0, Math.ceil((expiresAt - now) / (1000 * 60 * 60 * 24)))
     : null;
 
-  const definedValues = instances.map(e => e.value).filter(v => v !== undefined && v !== null);
-  const singleSharedValue = definedValues.length === instances.length && definedValues.length > 0
-    && definedValues.every(v => v === definedValues[0])
-    ? definedValues[0]
-    : null;
-
   return createPortal(
     <div
       className="fixed inset-0 bg-black/50 flex items-center justify-center z-[10000] p-4 backdrop-blur-sm shadow-[inset_0_0_100px_rgba(0,0,0,0.8)]"
@@ -158,7 +163,7 @@ export default function ActiveEffectModal({ effect, onClose }) {
           </div>
           <div className="flex-1 min-w-0">
             <h2 className="text-sm md:text-base font-bold text-white font-pixel break-words leading-tight">
-              {primary.itemName || item?.name || primary.key}
+              {item?.name || primary.itemName || primary.key}
               {instances.length > 1 && (
                 <span className="ml-2 text-[10px] text-quest-gold font-pixel align-middle">
                   ({instances.length} activos)
@@ -183,6 +188,10 @@ export default function ActiveEffectModal({ effect, onClose }) {
             {getEffectDescription(itemsCatalog, primary)}
           </p>
         </div>
+
+        {instances.map((inst, idx) => inst.key === 'synergy' && (
+          <SynergyProgress key={idx} effect={inst} />
+        ))}
 
         {/* Alcance: hábitos concretos o global */}
         {targetHabits.length > 0 && (
@@ -235,13 +244,11 @@ export default function ActiveEffectModal({ effect, onClose }) {
                     )}
                     {inst.expiresAt && (
                       <span className="block mt-1 text-quest-textMuted">
-                        Expira: {new Date(inst.expiresAt).toLocaleDateString('es-ES', { day: 'numeric', month: 'short', year: 'numeric' })}
+                        Expira: {new Date(inst.expiresAt).toLocaleString('es-ES', { dateStyle: 'medium', timeStyle: 'short' })}
                         {dLeft !== null && ` · ${dLeft === 0 ? 'Menos de un día restante' : dLeft === 1 ? '1 día restante' : `${dLeft} días restantes`}`}
                       </span>
                     )}
-                    {inst.value !== undefined && inst.value !== null && (
-                      <span className="block mt-0.5 text-quest-cyan">Valor: +{inst.value}</span>
-                    )}
+                    {inst.key === 'dynamic_mult_cap' && <span className="block text-quest-cyan">Límite: ×{inst.value}</span>}
                     {inst.usesRemaining !== undefined && inst.usesRemaining !== null && (
                       <span className="block mt-0.5 text-quest-orange">Usos restantes: {inst.usesRemaining}</span>
                     )}
@@ -254,11 +261,14 @@ export default function ActiveEffectModal({ effect, onClose }) {
 
         {/* Effect Details */}
         <div className="grid grid-cols-2 gap-3">
-          {singleSharedValue !== null && (
+          {instances.length === 1 && primary.usesRemaining != null && (
             <div className="bg-quest-panel/50 p-2 rounded border border-quest-border">
-              <div className="text-[10px] text-quest-textMuted font-pixel uppercase mb-1">Valor</div>
-              <div className="text-xs text-quest-cyan font-pixel">+{singleSharedValue}</div>
+              <div className="text-[10px] text-quest-textMuted font-pixel uppercase mb-1">Usos restantes</div>
+              <div className="text-xs text-quest-cyan font-pixel">{primary.usesRemaining}</div>
             </div>
+          )}
+          {instances.length === 1 && primary.key === 'dynamic_mult_cap' && (
+            <div className="text-xs text-quest-cyan font-pixel">Límite: ×{primary.value}</div>
           )}
           {timeLeft !== null && instances.length === 1 && (
             <div className="bg-quest-panel/50 p-2 rounded border border-quest-border">
@@ -282,7 +292,7 @@ export default function ActiveEffectModal({ effect, onClose }) {
         {expiresAt && instances.length === 1 && (
           <div className="text-center">
             <div className="text-[8px] text-quest-textMuted font-pixel">
-              Expira el {expiresAt.toLocaleDateString('es-ES', { day: 'numeric', month: 'short', year: 'numeric' })}
+              Expira el {expiresAt.toLocaleString('es-ES', { dateStyle: 'medium', timeStyle: 'short' })}
             </div>
           </div>
         )}
