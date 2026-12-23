@@ -102,12 +102,22 @@ function daysLeftUntil(expiresAt) {
 
 const SynergyProgress = ({ effect }) => {
   const { ids, percent, points, bonus } = getSynergyReward(effect);
+  const hoursLeft = effect.expiresAt
+    ? Math.max(0, Math.ceil((Date.parse(effect.expiresAt) - Date.now()) / (1000 * 60 * 60)))
+    : null;
   return (
-    <div className="space-y-2 rounded border border-quest-gold/40 p-3 text-[10px] font-pixel">
-      <p className="text-quest-gold">Hábitos distintos: {ids.length} · +{percent} %</p>
+    <div className="space-y-2 rounded border-2 border-quest-gold bg-quest-gold/10 p-3 text-[10px] font-pixel shadow-[2px_2px_0_#b8860b]">
+      <p className="text-quest-gold uppercase tracking-wider">Progreso del pergamino</p>
+      <p className="text-quest-gold">Porcentaje extra acumulado: +{percent} %</p>
       <progress className="w-full accent-quest-gold" aria-label="Bonificación de Sinergia" max={100} value={percent} />
-      <p>Puntos acumulados: {points}</p>
-      <p className="text-quest-cyan">Extra estimado al vencer: +{bonus} pts</p>
+      <p>Hábitos distintos completados: {ids.length}</p>
+      <p>Puntos de actividad acumulados: {points}</p>
+      <p className="text-quest-cyan">Extra estimado al terminar: +{bonus} pts</p>
+      {hoursLeft !== null && (
+        <p className="text-quest-textMuted">
+          {hoursLeft === 0 ? 'Menos de una hora restante' : `${hoursLeft} h restantes de las 48 h`}
+        </p>
+      )}
     </div>
   );
 };

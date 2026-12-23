@@ -132,6 +132,63 @@ describe('Fallos y protecciones', () => {
     expect(state().activeEffects).toEqual(remaining);
   });
 
+  it('en un hábito 3/semana con una completación marca solo sábado y domingo', () => {
+    const h = habit({ periodicity: 'weekly_times', weeklyTimesTarget: 3, createdAt: '2026-12-07T12:00:00' });
+    start([h], [], { '2026-12-10': { a: 'partial' } });
+    state()._processExpiredHabits();
+    expect(state().history['2026-12-12'].a).toMatchObject({ status: 'failed' });
+    expect(state().history['2026-12-13'].a).toMatchObject({ status: 'failed' });
+    expect(state().history['2026-12-07']?.a).toBeUndefined();
+    expect(state().history['2026-12-11']?.a).toBeUndefined();
+    expect(state().habits[0].multiplier).toBe(1.2);
+  });
+
+  it('en un hábito 3/semana sin completaciones marca solo los tres últimos días', () => {
+    const h = habit({ periodicity: 'weekly_times', weeklyTimesTarget: 3, createdAt: '2026-12-07T12:00:00' });
+    start([h], []);
+    state()._processExpiredHabits();
+    expect(['2026-12-11', '2026-12-12', '2026-12-13'].every(day => state().history[day].a.status === 'failed')).toBe(true);
+    expect(state().history['2026-12-07']?.a).toBeUndefined();
+    expect(state().history['2026-12-10']?.a).toBeUndefined();
+    expect(state().habits[0].multiplier).toBe(1);
+  });
+
+  it('en un hábito 1/semana incumplido marca solo el domingo', () => {
+    const h = habit({ periodicity: 'weekly_times', weeklyTimesTarget: 1, createdAt: '2026-12-07T12:00:00' });
+    start([h], []);
+    state()._processExpiredHabits();
+    expect(state().history['2026-12-13'].a).toMatchObject({ status: 'failed' });
+    expect(state().history['2026-12-07']?.a).toBeUndefined();
+    expect(state().history['2026-12-12']?.a).toBeUndefined();
+    expect(state().habits[0].multiplier).toBe(1.6);
+  });
+
+  it('recorta fallos semanales antiguos sin volver a penalizar', () => {
+    const h = habit({
+      periodicity: 'weekly_times',
+      weeklyTimesTarget: 3,
+      createdAt: '2026-12-07T12:00:00',
+      multiplier: 1.2,
+    });
+    const history = {
+      '2026-12-07': { a: { status: 'failed', minutes: null } },
+      '2026-12-08': { a: { status: 'failed', minutes: null } },
+      '2026-12-09': { a: { status: 'failed', minutes: null } },
+      '2026-12-10': { a: 'partial' },
+      '2026-12-11': { a: { status: 'failed', minutes: null } },
+      '2026-12-12': { a: { status: 'failed', minutes: null } },
+      '2026-12-13': { a: { status: 'failed', minutes: null } },
+    };
+    start([h], [], history);
+    useGameStore.setState({ lastWeeklyProcessDate: '2026-12-14' });
+    state()._processExpiredHabits();
+    expect(state().habits[0].multiplier).toBe(1.2);
+    expect(state().history['2026-12-12'].a).toMatchObject({ status: 'failed' });
+    expect(state().history['2026-12-13'].a).toMatchObject({ status: 'failed' });
+    expect(state().history['2026-12-07']?.a).toBeUndefined();
+    expect(state().history['2026-12-11']?.a).toBeUndefined();
+  });
+
   it('aplica la marca al cierre más antiguo entre distintas periodicidades', () => {
     vi.setSystemTime(new Date(2026, 11, 15, 12));
     start([

@@ -52,7 +52,9 @@ describe('Liquidación del Pergamino de Sinergia', () => {
       game()._purgeExpiredEffects();
       expect(game()).toMatchObject({ points: 341, lifetimePoints: 341, activeEffects: [] });
       expect(game().history).toBe(history);
-      expect(game().notifications.at(-1).msg).toContain('146 puntos');
+      expect(game().notifications.at(-1).msg).toBe(
+        'Pergamino de Sinergia terminado. Extra acumulado: +75 %. Has obtenido 146 puntos gracias al objeto.',
+      );
     },
   );
 
@@ -88,5 +90,8 @@ describe('Liquidación del Pergamino de Sinergia', () => {
     vi.advanceTimersByTime(24 * hour);
     game()._purgeExpiredEffects();
     expect(game().points).toBe(66);
+    expect(game().notifications.at(-1).msg).toBe(
+      'Pergamino de Sinergia terminado. Extra acumulado: +0 %. Has obtenido 0 puntos gracias al objeto.',
+    );
   });
 });

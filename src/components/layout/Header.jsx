@@ -14,6 +14,7 @@ import { findItemByEffect } from "../../lib/itemsCatalog.js";
 import { useActiveEffects } from "../../utils/useActiveEffects.js";
 import ActiveEffectModal from "../inventory/ActiveEffectModal.jsx";
 import NotificationsModal from "../ui/NotificationsModal.jsx";
+import { SynergyEffectButton } from "../progress/MultiplierIcons.jsx";
 
 export default function Header({ onNavigate }) {
   const { activeEffects } = useActiveEffects();
@@ -26,6 +27,8 @@ export default function Header({ onNavigate }) {
     e.key === selectedEffect.key && e.targetHabitId === selectedEffect.targetHabitId
     && e.expiresAt === selectedEffect.expiresAt
   );
+  const synergyEffect = activeEffects.find(e => e.key === 'synergy');
+  const otherEffects = activeEffects.filter(e => e.key !== 'synergy');
 
   return (
     <header className="sticky top-0 z-[100] bg-quest-bg border-b-2 border-quest-border">
@@ -43,10 +46,18 @@ export default function Header({ onNavigate }) {
           </div>
         </div>
 
-        <div className="flex min-w-0 items-center gap-6">
+        <div className="flex min-w-0 items-center gap-2 sm:gap-6">
+          {/* Sinergia visible también en móvil: el icono abre el panel de progreso. */}
+          {synergyEffect && (
+            <SynergyEffectButton
+              effect={synergyEffect}
+              onOpen={() => setSelectedEffect(synergyEffect)}
+            />
+          )}
+
           {/* Active effects (compact) */}
           <div className="hidden sm:flex gap-2 overflow-x-auto">
-            {activeEffects.map((eff, i) => (
+            {otherEffects.map((eff, i) => (
               <div key={i} className="tooltip-wrap relative">
                 <button type="button"
                   onClick={() => setSelectedEffect(eff)}
