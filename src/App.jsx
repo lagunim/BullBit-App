@@ -42,7 +42,7 @@ import StreakRewardModal from './components/progress/StreakRewardModal.jsx';
 import DailyChoiceModal from './components/daily-mission/DailyChoiceModal.jsx';
 
 // Utilidades
-import { supabase } from './lib/supabase.js';
+import { supabase, isPasswordRecoveryPending, clearPasswordRecoveryPending } from './lib/supabase.js';
 import useGameStore from './store/gameStore.js';
 
 // ════════════════════════════════════════════════════════════════════════
@@ -74,6 +74,9 @@ export default function App() {
 
   /** Sesión actual del usuario (null si no está autenticado) */
   const [session, setSession] = useState(null);
+
+  /** El enlace del correo abre una sesión temporal para elegir contraseña nueva */
+  const [passwordRecovery, setPasswordRecovery] = useState(false);
 
   /** Estado de carga inicial */
   const [loading, setLoading] = useState(true);
@@ -134,6 +137,7 @@ export default function App() {
         const { data: { session } } = await supabase.auth.getSession();
         clearTimeout(timeout);
         setSession(session);
+        if (isPasswordRecoveryPending()) setPasswordRecovery(true);
       } catch (err) {
         clearTimeout(timeout);
       } finally {
@@ -146,7 +150,10 @@ export default function App() {
     // Suscribirse a cambios de autenticación (login/logout)
     const {
       data: { subscription },
-    } = supabase.auth.onAuthStateChange((_, session) => setSession(session));
+    } = supabase.auth.onAuthStateChange((event, session) => {
+      setSession(session);
+      if (event === 'PASSWORD_RECOVERY') setPasswordRecovery(true);
+    });
 
     // Limpiar suscripción al desmontar
     return () => {
@@ -334,9 +341,17 @@ export default function App() {
     );
   }
 
-  // Si no hay sesión, mostrar componente de autenticación
-  if (!session) {
-    return <Auth />;
+  // Si no hay sesión, o hay una recuperación pendiente, mostrar autenticación
+  if (!session || passwordRecovery) {
+    return (
+      <Auth
+        recovery={passwordRecovery}
+        onRecoveryComplete={() => {
+          clearPasswordRecoveryPending();
+          setPasswordRecovery(false);
+        }}
+      />
+    );
   }
 
   // Configurar handlers táctiles (siempre activos para evitar problemas de detección inicial)
