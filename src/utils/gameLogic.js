@@ -890,6 +890,133 @@ export function getHabitStreak(habit, history) {
 }
 
 /**
+ * Fecha de alta del hábito en YYYY-MM-DD.
+ * Si no hay createdAt, infiere la primera fecha con registro en el historial.
+ *
+ * @param {Object} habit
+ * @param {Object} history
+ * @returns {string|null}
+ */
+export function getHabitCreatedKey(habit, history = {}) {
+  const direct = (habit?.createdAt || '').slice(0, 10);
+  if (direct) return direct;
+
+  let firstKey = null;
+  for (const dateKey of Object.keys(history ?? {})) {
+    const day = history[dateKey];
+    if (day && getHistoryStatus(day[habit.id])) {
+      if (!firstKey || dateKey < firstKey) firstKey = dateKey;
+    }
+  }
+  return firstKey;
+}
+
+/**
+ * Desplaza una clave YYYY-MM-DD un número de días (negativo = hacia atrás).
+ * Usa mediodía local para evitar desfases por horario de verano.
+ *
+ * @param {string} dateKey
+ * @param {number} deltaDays
+ * @returns {string}
+ */
+function shiftDateKey(dateKey, deltaDays) {
+  const date = new Date(dateKey + 'T12:00:00');
+  date.setDate(date.getDate() + deltaDays);
+  return formatDateKey(date);
+}
+
+/**
+ * Estado visual de un hábito en una fecha, fiel al diario persistido.
+ *
+ * @param {Object} habit
+ * @param {string} dateKey
+ * @param {Object} history
+ * @param {string} [todayKey]
+ * @returns {'completed'|'partial'|'over'|'failed'|'none'}
+ */
+export function deriveHabitDayStatus(habit, dateKey, history, todayKey = getTodayKey()) {
+  const createdKey = getHabitCreatedKey(habit, history);
+  if (createdKey && dateKey < createdKey) return 'none';
+  if (dateKey > todayKey) return 'none';
+
+  const raw = getHistoryStatus(history?.[dateKey]?.[habit.id]);
+  if (raw === 'completed' || raw === 'partial' || raw === 'over' || raw === 'failed') {
+    return raw;
+  }
+
+  if (dateKey === todayKey) return 'none';
+
+  // Semanal, mensual y N veces/semana: el fallo se escribe en días concretos del periodo.
+  if (habit.weeklyTimesTarget) return 'none';
+  if (habit.periodicity === 'weekly' || habit.periodicity === 'monthly') return 'none';
+
+  if (!isHabitDueOnDate(habit, dateKey, history)) return 'none';
+  return 'failed';
+}
+
+/**
+ * Estadísticas del historial de un hábito en una ventana de N días.
+ *
+ * @param {Object} habit
+ * @param {Object} history
+ * @param {number} [days=30]
+ * @param {string} [todayKey]
+ * @returns {Object}
+ */
+export function getHabitHistoryStats(habit, history, days = 30, todayKey = getTodayKey()) {
+  const calendarDays = [];
+  let completed = 0;
+  let partial = 0;
+  let over = 0;
+  let failed = 0;
+  let totalMinutes = 0;
+
+  for (let i = days - 1; i >= 0; i--) {
+    const date = shiftDateKey(todayKey, -i);
+    const status = deriveHabitDayStatus(habit, date, history, todayKey);
+    const minutes = isValidHistoryEntry(history?.[date]?.[habit.id])
+      ? getHistoryMinutes(history[date][habit.id], habit)
+      : 0;
+
+    calendarDays.push({ date, status, minutes });
+
+    if (status === 'completed') completed += 1;
+    else if (status === 'partial') partial += 1;
+    else if (status === 'over') over += 1;
+    else if (status === 'failed') failed += 1;
+
+    if (isValidHabitStatus(status)) totalMinutes += minutes;
+  }
+
+  const valid = completed + partial + over;
+  const rate = valid + failed > 0 ? Math.round((valid / (valid + failed)) * 100) : 0;
+  const averageMinutes = valid > 0 ? Math.round(totalMinutes / valid) : 0;
+
+  const recentLogs = [];
+  for (let i = calendarDays.length - 1; i >= 0 && recentLogs.length < 10; i--) {
+    const day = calendarDays[i];
+    if (day.status === 'none') continue;
+    recentLogs.push(day);
+  }
+
+  return {
+    days,
+    calendarDays,
+    completed,
+    partial,
+    over,
+    failed,
+    valid,
+    rate,
+    totalMinutes,
+    averageMinutes,
+    currentStreak: getHabitStreak(habit, history),
+    bestStreak: habit.bestStreak ?? 0,
+    recentLogs,
+  };
+}
+
+/**
  * Etiquetas legible de las periodicidades disponibles.
 
  * Usadas para mostrar en la UI.

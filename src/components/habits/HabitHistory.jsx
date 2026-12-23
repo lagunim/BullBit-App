@@ -11,28 +11,10 @@
  * @returns {JSX.Element} Panel de historial con tabla y estadísticas
  */
 import { useState } from 'react';
-import { createPortal } from 'react-dom';
 import useGameStore from '../../store/gameStore.js';
-import { getDateKey, getHistoryStatus } from '../../utils/gameLogic.js';
+import { getDateKey, getHabitCreatedKey, getHistoryStatus } from '../../utils/gameLogic.js';
 import EditHabitModal from './EditHabitModal.jsx';
-
-/**
- * Definición de estilos para cada tipo de estado de hábito
- * - completed: Verde - Hábito completado completamente
- * - over: Dorado - Completado con tiempo extra
- * - partial: Azul - Completado parcialmente
- * - failed: Rojo - Hábito fallado
- * - none: Gris - Sin datos (vacío)
- */
-const STATUS_STYLE = {
-  completed: { bg: 'bg-[#003322]', border: 'border-quest-green', symbol: '✔', text: 'text-quest-green' },
-  // Más tiempo: dorado (tick “especial”)
-  over: { bg: 'bg-[#332800]', border: 'border-quest-gold', symbol: '✔', text: 'text-quest-gold' },
-  // Menos tiempo: azul apagado
-  partial: { bg: 'bg-[#001933]', border: 'border-quest-blue', symbol: '✔', text: 'text-quest-blue' },
-  failed: { bg: 'bg-[#330011]', border: 'border-quest-red', symbol: '✖', text: 'text-quest-red' },
-  none: { bg: 'bg-quest-bg', border: 'border-quest-border', symbol: '·', text: 'text-quest-textMuted' },
-};
+import HabitHistoryDetail, { HISTORY_STATUS_STYLE as STATUS_STYLE } from './HabitHistoryDetail.jsx';
 
 export default function HabitHistory() {
   const habits = useGameStore(s => s.habits ?? []);
@@ -43,32 +25,14 @@ export default function HabitHistory() {
   // Día actual a la izquierda (sin scroll lateral), más antiguos a la derecha
   const dates = Array.from({ length: DAYS }, (_, i) => getDateKey(i));
   const todayKey = getDateKey(0);
-  const yesterdayKey = getDateKey(1);
   const [detailHabit, setDetailHabit] = useState(null);
-  const [deleteConfirm, setDeleteConfirm] = useState(false);
   const [editingHabit, setEditingHabit] = useState(null);
 
   const isCompletedStatus = (status) =>
     status === 'completed' || status === 'partial' || status === 'over';
 
-  // Obtiene la fecha de creación del hábito
-  // Si no existe el campo createdAt, infiere la primera fecha del historial
   function getCreatedKey(habit) {
-    const direct = (habit.createdAt || '').slice(0, 10);
-    if (direct) return direct;
-
-    // Si no hay createdAt (hábitos antiguos), inferimos la primera fecha
-    // en la que aparece en el historial.
-    let firstKey = null;
-    for (const dateKey of Object.keys(history)) {
-      const day = history[dateKey];
-      if (day && getHistoryStatus(day[habit.id])) {
-        if (!firstKey || dateKey < firstKey) {
-          firstKey = dateKey;
-        }
-      }
-    }
-    return firstKey;
+    return getHabitCreatedKey(habit, history);
   }
 
   // Deriva el estado de un hábito en una fecha específica
@@ -96,21 +60,7 @@ export default function HabitHistory() {
 
   function closeDetailModal() {
     setDetailHabit(null);
-    setDeleteConfirm(false);
   }
-
-
-  const detailCompleted = detailHabit
-    ? dates.filter(d => isCompletedStatus(deriveStatus(d, detailHabit))).length
-    : 0;
-  const detailFailed = detailHabit
-    ? dates.filter(d => deriveStatus(d, detailHabit) === 'failed').length
-    : 0;
-  const detailRate =
-    detailCompleted + detailFailed > 0
-      ? Math.round((detailCompleted / (detailCompleted + detailFailed)) * 100)
-      : 0;
-  const detailMaxStreak = detailHabit ? (detailHabit.bestStreak ?? 0) : 0;
 
 
   if (habits.length === 0) {
@@ -223,13 +173,11 @@ export default function HabitHistory() {
           const rate = completed + failed > 0 ? Math.round((completed / (completed + failed)) * 100) : 0;
           const maxStreak = habit.bestStreak ?? 0;
           return (
-            <div
+            <button
               key={habit.id}
-              className="card-pixel !p-3 cursor-pointer hover:border-quest-gold hover:shadow-[2px_2px_0_#b8860b] transition-all"
-              onClick={() => {
-                setDetailHabit(habit);
-                setDeleteConfirm(false);
-              }}
+              type="button"
+              className="card-pixel !p-3 cursor-pointer hover:border-quest-gold hover:shadow-[2px_2px_0_#b8860b] transition-all text-left w-full"
+              onClick={() => setDetailHabit(habit)}
             >
               <div className="text-xs sm:text-xs font-pixel mb-3 flex items-center gap-2 uppercase tracking-tighter border-b border-quest-border pb-2">
                 <span>{habit.emoji}</span>
@@ -241,99 +189,24 @@ export default function HabitHistory() {
                 <div className="text-quest-textDim">MEJOR RACHA:</div>
                 <div className="text-quest-orange text-right">🔥 {maxStreak}</div>
               </div>
-            </div>
+            </button>
           );
         })}
       </div>
-      {detailHabit && createPortal(
-        <div
-          className="fixed inset-0 bg-black/50 flex items-center justify-center z-[11000] p-4 backdrop-blur-sm"
-          role="dialog"
-          aria-modal="true"
-          tabIndex={-1}
-          onClick={(e) => e.target === e.currentTarget && closeDetailModal()}
-        >
-          <div className="anim-fade-in card-pixel w-full max-w-[420px] !p-5 flex flex-col gap-4">
-            <div className="flex justify-between items-center border-b border-quest-border pb-2">
-              <div className="text-sm text-quest-cyan font-pixel uppercase flex items-center gap-2">
-                <span>{detailHabit.emoji}</span>
-                <span className="truncate">{detailHabit.name}</span>
-              </div>
-              <button
-                onClick={closeDetailModal}
-                className="btn-pixel-gray !py-2 !px-3 !text-xs"
-              >
-                ✕
-              </button>
-            </div>
-
-            <div className="space-y-3">
-              <div className="flex justify-between items-center">
-                <span className="text-xs text-quest-textDim uppercase ">Completados ({DAYS} días)</span>
-                <span className="text-base font-bold text-quest-green">{detailCompleted}</span>
-              </div>
-              <div className="flex justify-between items-center">
-                <span className="text-xs text-quest-textDim uppercase ">Fallados</span>
-                <span className="text-base font-bold text-quest-red">{detailFailed}</span>
-              </div>
-              <div className="flex justify-between items-center pt-2 border-t border-quest-border">
-                <span className="text-xs text-quest-textDim uppercase ">Tasa de éxito</span>
-                <span className="text-base font-bold text-quest-gold">{detailRate}%</span>
-              </div>
-              <div className="flex justify-between items-center pt-2 border-t border-quest-border">
-                <span className="text-xs text-quest-textDim uppercase ">Mayor racha</span>
-                <span className="text-base font-bold text-quest-orange">🔥 {detailMaxStreak}</span>
-              </div>
-            </div>
-
-            <div className="flex gap-2 mt-2">
-              <button
-                onClick={() => {
-                  setEditingHabit(detailHabit);
-                  closeDetailModal();
-                }}
-                className="btn-pixel-gold flex-1 text-xs py-3"
-              >
-                ✎ Editar
-              </button>
-              <button
-                onClick={() => setDeleteConfirm(true)}
-                className="btn-pixel-red flex-1 text-xs py-3"
-              >
-                🗑 Borrar
-              </button>
-            </div>
-
-            {deleteConfirm && (
-              <div className="mt-2 p-2 border border-quest-red bg-quest-red/10 text-xs font-pixel">
-                <div className="mb-2">
-                  <p className='text-quest-textDim'>
-                    ¿Seguro que quieres borrar este hábito?
-                    <span className=" text-quest-red"> Esta acción no se puede deshacer.</span>
-                  </p>
-                </div>
-                <div className="flex gap-2">
-                  <button
-                    onClick={() => setDeleteConfirm(false)}
-                    className="btn-pixel-gray flex-1 text-xs"
-                  >
-                    Cancelar
-                  </button>
-                  <button
-                    onClick={() => {
-                      removeHabit(detailHabit.id);
-                      closeDetailModal();
-                    }}
-                    className="btn-pixel-red flex-1 text-xs"
-                  >
-                    Sí, borrar
-                  </button>
-                </div>
-              </div>
-            )}
-          </div>
-        </div>,
-        document.body
+      {detailHabit && (
+        <HabitHistoryDetail
+          habit={detailHabit}
+          history={history}
+          onClose={closeDetailModal}
+          onEdit={() => {
+            setEditingHabit(detailHabit);
+            closeDetailModal();
+          }}
+          onDelete={() => {
+            removeHabit(detailHabit.id);
+            closeDetailModal();
+          }}
+        />
       )}
       {editingHabit && (
         <EditHabitModal
