@@ -23,8 +23,10 @@ import {
   applyFusionDecay,
   formatDateKey,
   getHistoryStatus,
+  getHistoryMinutes,
   isValidHistoryEntry,
   makeHistoryEntry,
+  statusFromMinutes,
 } from '../utils/gameLogic.js';
 import { DEFAULT_HABIT_THEME, HABIT_THEME_BY_ID, attachThemeToHabit } from '../data/habitThemes.js';
 import { assignStoryForJourney, assignStoryForEpicAchievement, assignStoryForLegendaryAchievement, getStoryById } from '../data/stories.js';
@@ -622,12 +624,19 @@ const useGameStore = create(
 
       const minutes = status === 'completed' ? habit.minutes : minutesDone;
       if (!Number.isFinite(minutes) || minutes <= 0) return;
+      const previousMinutes = isRepeatCompletion
+        ? getHistoryMinutes(state.history[today]?.[habitId], habit)
+        : 0;
+      const totalMinutes = previousMinutes + minutes;
+      const storedStatus = isRepeatCompletion
+        ? statusFromMinutes(totalMinutes, habit.minutes)
+        : status;
       const streak = (habit.streak ?? 0) + (isRepeatCompletion ? 0 : 1);
       const { earned, multiplier, displayed, nextEffects } = resolveHabitCompletion(
         habit, state.activeEffects, minutes, streak
       );
       const newLifetime = state.lifetimePoints + earned;
-      const historyEntry = makeHistoryEntry(status, minutes);
+      const historyEntry = makeHistoryEntry(storedStatus, totalMinutes);
       const newHistory = {
         ...state.history,
         [today]: { ...(state.history[today] ?? {}), [habitId]: historyEntry },
@@ -665,7 +674,7 @@ const useGameStore = create(
       if (userId) {
         const updatedHabit = get().habits.find(h => h.id === habitId);
         if (updatedHabit) saveHabit(userId, updatedHabit).catch(() => { });
-        saveHabitEntry(userId, habitId, today, status, minutes).catch(() => { });
+        saveHabitEntry(userId, habitId, today, storedStatus, totalMinutes).catch(() => { });
         saveProfile(userId, { level: finalLevel, points: finalPoints, lifetimePoints: newLifetime, globalStreak: get().globalStreak, lastWeeklyProcessDate: get().lastWeeklyProcessDate }).catch(() => { });
         if (nextEffects.length !== state.activeEffects.length || nextEffects.some((e, i) => e !== state.activeEffects[i])) {
           saveActiveEffects(userId, nextEffects).catch(() => { });
@@ -675,15 +684,15 @@ const useGameStore = create(
         });
       }
 
-      const suffix = status === 'partial' ? ' (parcial)' : status === 'over' ? ' (extra)' : '';
+      const suffix = storedStatus === 'partial' ? ' (parcial)' : storedStatus === 'over' ? ' (extra)' : '';
       get()._pushNotification('habit_complete', `+${earned} pts — ×${displayed.toFixed(1)}${suffix}`, null, {
         habitName: habit.name,
         minutes,
         multiplier: displayed.toFixed(1),
         points: earned,
         icon: habit.emoji,
-        isPartial: status === 'partial',
-        isOvertime: status === 'over',
+        isPartial: storedStatus === 'partial',
+        isOvertime: storedStatus === 'over',
       });
       get()._recalcGlobalStreak();
       get()._checkAchievements();
@@ -1512,13 +1521,22 @@ const useGameStore = create(
       if (!state.currentDaily) return;
 
       const progress = checkDailyProgress(state.currentDaily, state);
-      const wasCompleted = state.currentDaily.completed;
+      const wasCompleted = Boolean(state.currentDaily.completed);
+      // Una misión ya completada no se desmarca aunque un recálculo baje el progreso.
+      const completed = wasCompleted || progress.completed;
+      const nextProgress = completed
+        ? {
+          ...progress,
+          current: Math.max(progress.current, progress.target, state.currentDaily.progress?.current ?? 0),
+          completed: true,
+        }
+        : progress;
 
       set(state2 => ({
         currentDaily: {
           ...state2.currentDaily,
-          progress,
-          completed: progress.completed,
+          progress: nextProgress,
+          completed,
         }
       }));
 
@@ -1527,7 +1545,7 @@ const useGameStore = create(
       if (uid) saveDaily(uid, get().currentDaily, get().lastDailyDate).catch(() => { });
 
       // If just completed, give rewards
-      if (progress.completed && !wasCompleted) {
+      if (completed && !wasCompleted) {
         get()._completeDailyChallenge();
       }
     },

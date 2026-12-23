@@ -293,12 +293,6 @@ Despertaste al mediodía siguiente. No estabas en una cama. Estabas en mitad de 
     title: 'El Centurión de Hierro',
     content: `Cien días. En las antiguas legiones, un centurión comandaba a cien hombres. Tú has comandado a cien versiones de ti mismo: al que estaba cansado, al que estaba triste, al que quería rendirse. Y has vencido a todos. Eres el general de tu propia alma.`,
   },
-  {
-    id: 'story_streak_100_inv',
-    title: 'La Leyenda Viviente',
-    content: `Cien días sin fallo. Eres una anomalía estadística. La mayoría se rinde al día diez. Tú has convertido la excepción en norma. Los bardos deberían cantar sobre esto, pero estás demasiado ocupado cumpliendo para escucharlos.`,
-  },
-
   // --- TODOS LOS HÁBITOS ---
   {
     id: 'story_all_day',
@@ -338,11 +332,6 @@ Despertaste al mediodía siguiente. No estabas en una cama. Estabas en mitad de 
     content: `Triple rendimiento. Estás rompiendo la atmósfera de la mediocridad. La gravedad de los viejos vicios ya no te afecta tanto. Estás en órbita, viendo tus problemas desde arriba, pequeños e insignificantes.`,
   },
   {
-    id: 'story_multiplier_3_max',
-    title: 'La Singularidad',
-    content: `Has alcanzado el límite teórico de velocidad en un hábito. Eres luz pura. Nada te detiene. Has optimizado tanto este aspecto de tu vida que parece magia para los no iniciados.`,
-  },
-  {
     id: 'story_mult_5',
     title: 'Ascensión Divina',
     content: `X5.0. Esto no debería ser posible. Estás operando en un plano de existencia superior. Los mortales hacen tareas; tú alteras la realidad con tu voluntad.`,
@@ -366,12 +355,12 @@ Despertaste al mediodía siguiente. No estabas en una cama. Estabas en mitad de 
   },
   {
     id: 'story_level_5',
-    title: 'Leyenda Local',
+    title: 'El Héroe del Camino',
     content: `Nivel 5. En las tabernas empiezan a susurrar tu nombre. "Ahí va quien cruzó el Valle de las Sombras". No buscas fama, pero tus cicatrices cuentan historias de valor.`,
   },
   {
     id: 'story_level_10',
-    title: 'El Maestro del Gremio',
+    title: 'El Campeón del Gremio',
     content: `Nivel 10. Podrías retirarte y enseñar, pero el camino aún te llama. Eres una autoridad en el arte de avanzar. Los novatos te miran con asombro; tú los miras con nostalgia.`,
   },
   {
@@ -436,23 +425,6 @@ Despertaste al mediodía siguiente. No estabas en una cama. Estabas en mitad de 
     content: `Mil veces sí. Mil veces acción. Has construido una montaña grano a grano. Miras atrás y apenas puedes creer la magnitud de lo que has construido con simples "sí, lo haré".`,
   },
 
-  // --- FALLOS Y RECUPERACIONES ---
-  {
-    id: 'story_streak_broken_5',
-    title: 'La Piedra en el Camino',
-    content: `Ibas bien, y tropezaste. Duele. El orgullo escuece más que la rodilla. Pero mira bien: sigues en el camino. Caerse no es salir del mapa, es parte de explorarlo. Levántate.`,
-  },
-  {
-    id: 'story_streak_failed_5',
-    title: 'El Pozo Oscuro',
-    content: `Cinco días de caída. Está oscuro aquí abajo. Hace frío. Es fácil quedarse y decir "no sirvo para esto". Pero recuerda: la única diferencia entre una tumba y un túnel es que tú sigues cavando hacia la salida. Sigue cavando.`,
-  },
-  {
-    id: 'story_no_miss_30',
-    title: 'El Autómata de Oro',
-    content: `Treinta días sin fallar NADA. ¿Tienes sangre o aceite en las venas? Tu fiabilidad es legendaria. Eres el reloj por el que otros ajustan su tiempo.`,
-  },
-
   // --- EXTRAS ---
   {
     id: 'story_early_achiever',
@@ -461,13 +433,13 @@ Despertaste al mediodía siguiente. No estabas en una cama. Estabas en mitad de 
   },
   {
     id: 'story_speed_runner_5',
-    title: 'El Corredor del Viento',
-    content: `Cinco días siendo más rápido que tu propia sombra. La eficiencia es tu espada. Cortas el tiempo sobrante y te quedas con la esencia.`,
+    title: 'Paso a Paso',
+    content: `Cinco registros parciales del mismo hábito. No siempre hay tiempo para el objetivo completo, pero sí para no abandonar el diario. Cada paso corto también cuenta.`,
   },
   {
     id: 'story_overachiever_5',
-    title: 'El Que Da el Extra',
-    content: `No te conformas con "suficiente". Das más. Cinco días superando expectativas. Esa milla extra es solitaria, porque pocos llegan a ella, pero la vista es espectacular.`,
+    title: 'La Milla Extra',
+    content: `No te conformas con "suficiente". Das más. Cinco días superando el tiempo base. Esa milla extra es solitaria, porque pocos llegan a ella, pero la vista es espectacular.`,
   },
 ];
 

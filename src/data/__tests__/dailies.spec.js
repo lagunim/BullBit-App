@@ -59,6 +59,18 @@ describe('misiones diarias acordadas', () => {
     expect(clean.completed).toBe(true);
   });
 
+  it('una misión de minutos suma el tiempo acumulado del mismo hábito', () => {
+    const daily = DAILY_CHALLENGES.find(d => d.id === 'marathon');
+    const habits = [
+      { id: 'run', minutes: 20, multiplier: 1 },
+      { id: 'read', minutes: 40, multiplier: 1 },
+    ];
+    expect(checkDailyProgress(daily, state(habits, {
+      run: makeHistoryEntry('completed', 20),
+      read: makeHistoryEntry('over', 60),
+    }))).toEqual({ current: 80, target: 60, completed: true });
+  });
+
   it('Dúo ×2 mantiene la condición de multiplicador', () => {
     const daily = DAILY_CHALLENGES.find(d => d.id === 'double_streak');
     expect(daily.name).toBe('Dúo ×2');

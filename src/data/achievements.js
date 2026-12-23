@@ -6,6 +6,11 @@ import {
   getHistoryMinutes,
 } from '../utils/gameLogic.js';
 
+/** Cuenta días distintos con un estado concreto para un mismo hábito. */
+function countHabitStatusDays(history, habitId, status) {
+  return Object.values(history).filter(day => getHistoryStatus(day?.[habitId]) === status).length;
+}
+
 export const ACHIEVEMENTS = [
   // === PRIMEROS PASOS ===
   {
@@ -195,10 +200,10 @@ export const ACHIEVEMENTS = [
   },
   {
     id: 'level_5',
-    name: 'Leyenda',
+    name: 'Héroe',
     desc: 'Completa el Viaje 5',
     icon: '🏆',
-    rarity: 'legendary',
+    rarity: 'epic',
     check: (state) => state.level >= 5,
     reward: 'multiplier_gem',
     storyId: 'story_level_5',
@@ -240,7 +245,7 @@ export const ACHIEVEMENTS = [
   // === NUEVOS LOGROS - RACHAS LARGAS ===
   {
     id: 'streak_60',
-    name: 'Seis Meses',
+    name: 'Sesenta Días',
     desc: 'Completa un hábito 60 días seguidos',
     icon: '📅',
     rarity: 'legendary',
@@ -248,36 +253,13 @@ export const ACHIEVEMENTS = [
     reward: 'multiplier_gem',
     storyId: 'story_streak_60',
   },
-  {
-    id: 'streak_100_inv',
-    name: 'Invencible',
-    desc: 'Completa un hábito 100 días seguidos',
-    icon: '🏛️',
-    rarity: 'legendary',
-    check: (state) => state.habits.some(h => h.streak >= 100),
-    reward: 'multiplier_gem',
-    storyId: 'story_streak_100_inv',
-  },
-
-  // === NUEVOS LOGROS - MULTIPLICADOR MÁXIMO ===
-  {
-    id: 'multiplier_3_max',
-    name: 'Perfección',
-    desc: 'Consigue un multiplicador de x3.0 en cualquier hábito',
-    icon: '⚜️',
-    rarity: 'epic',
-    check: (state) => state.habits.some(h => h.multiplier >= 3.0),
-    reward: 'boost_potion',
-    storyId: 'story_multiplier_3_max',
-  },
-
   // === NUEVOS LOGROS - VIAJES AVANZADOS ===
   {
     id: 'level_10',
-    name: 'Maestro',
+    name: 'Campeón',
     desc: 'Completa el Viaje 10',
     icon: '🏅',
-    rarity: 'epic',
+    rarity: 'legendary',
     check: (state) => state.level >= 10,
     reward: 'multiplier_gem',
     storyId: 'story_level_10',
@@ -308,7 +290,7 @@ export const ACHIEVEMENTS = [
   // === NUEVOS LOGROS - COMPLETACIONES TOTALES ===
   {
     id: 'completions_100',
-    name: 'Centurión',
+    name: 'Centena',
     desc: 'Completa 100 hábitos en total',
     icon: '💯',
     rarity: 'uncommon',
@@ -427,23 +409,11 @@ export const ACHIEVEMENTS = [
     storyId: 'story_all_max',
   },
 
-  // === NUEVOS LOGROS - CONSISTENCIA EXTREMA ===
-  {
-    id: 'no_miss_30',
-    name: 'Máquina',
-    desc: 'No falles ningún hábito durante 30 días seguidos',
-    icon: '🤖',
-    rarity: 'legendary',
-    check: (state) => state.globalStreak >= 30,
-    reward: 'multiplier_gem',
-    storyId: 'story_no_miss_30',
-  },
-
   // === NUEVOS LOGROS - COLECCIONISMO ===
   {
     id: 'object_master',
-    name: 'Coleccionista',
-    desc: 'Usa todos los tipos de objetos disponibles',
+    name: 'Variedad',
+    desc: 'Consigue 5 tipos distintos de objetos en tu inventario',
     icon: '🎒',
     rarity: 'uncommon',
     check: (state) => {
@@ -465,45 +435,23 @@ export const ACHIEVEMENTS = [
   },
 
   {
-    id: 'streak_broken_5',
-    name: 'El Tropezón',
-    desc: 'Rompe una racha de 5 días consecutivos',
-    icon: '💔',
-    rarity: 'uncommon',
-    check: (state) => state.habits.some(h => h.lastStreakBroken === true && h.previousStreak >= 5),
-    reward: 'random_uncommon',
-    storyId: 'story_streak_broken_5',
-  },
-
-  {
-    id: 'streak_failed_5',
-    name: 'La Caída',
-    desc: 'Falla un hábito 5 días seguidos',
-    icon: '📉',
-    rarity: 'uncommon',
-    check: (state) => state.habits.some(h => h.failStreak >= 5),
-    reward: 'random_uncommon',
-    storyId: 'story_streak_failed_5',
-  },
-
-  {
     id: 'speed_runner_5',
-    name: 'Rayo Veloz',
-    desc: 'Completa un hábito 5 días seguidos por debajo del tiempo configurado',
+    name: 'Paso a Paso',
+    desc: 'Registra el mismo hábito de forma parcial en 5 días distintos',
     icon: '⚡',
     rarity: 'rare',
-    check: (state) => state.habits.some(h => h.speedStreak >= 5),
+    check: (state) => state.habits.some(h => countHabitStatusDays(state.history, h.id, 'partial') >= 5),
     reward: 'boost_potion',
     storyId: 'story_speed_runner_5',
   },
 
   {
     id: 'overachiever_5',
-    name: 'Sobreesforzo',
-    desc: 'Completa un hábito 5 días seguidos por encima del tiempo configurado',
+    name: 'Milla Extra',
+    desc: 'Registra el mismo hábito con tiempo extra en 5 días distintos',
     icon: '🏃',
     rarity: 'rare',
-    check: (state) => state.habits.some(h => h.overTimeStreak >= 5),
+    check: (state) => state.habits.some(h => countHabitStatusDays(state.history, h.id, 'over') >= 5),
     reward: 'boost_potion',
     storyId: 'story_overachiever_5',
   },

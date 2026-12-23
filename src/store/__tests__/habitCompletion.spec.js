@@ -149,8 +149,29 @@ describe('Consumo y diario', () => {
     expect(get().activeEffects[0]).toMatchObject({ points: 85, habitIds: ['a', 'b'] });
     expect(get().lifetimePoints).toBe(85);
     expect(get().history[getTodayKey()]).toEqual({
-      a: { status: 'over', minutes: 15 },
+      a: { status: 'over', minutes: 20 },
       b: { status: 'completed', minutes: 10 },
     });
+  });
+
+  it('suma minutos al repetir un hábito y no desmarca la misión de tiempo', () => {
+    set({
+      habits: [
+        { id: 'run', periodicity: 'daily', minutes: 20, multiplier: 1, streak: 0 },
+        { id: 'read', periodicity: 'daily', minutes: 40, multiplier: 1, streak: 0 },
+      ],
+      currentDaily: { id: 'marathon', completed: false, rewards: { points: 180, items: [] } },
+      lastDailyDate: getTodayKey(),
+      _completeDailyChallenge: vi.fn(),
+    });
+    get().completeHabit('run');
+    get().completeHabit('read');
+    expect(get().currentDaily.completed).toBe(true);
+    expect(get().currentDaily.progress.current).toBe(60);
+
+    get().completeHabitOvertime('read', 20);
+    expect(get().history[getTodayKey()].read).toEqual({ status: 'over', minutes: 60 });
+    expect(get().currentDaily.completed).toBe(true);
+    expect(get().currentDaily.progress.current).toBeGreaterThanOrEqual(60);
   });
 });

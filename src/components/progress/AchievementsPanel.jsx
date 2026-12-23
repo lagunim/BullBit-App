@@ -68,16 +68,17 @@ export default function AchievementsPanel() {
   const [selectedStory, setSelectedStory] = useState(null);
   const unlocked = useGameStore(s => s.unlockedAchievements ?? []);
   const unlockedSet = new Set(unlocked);
+  const catalogIds = new Set(ACHIEVEMENTS.map(ach => ach.id));
 
   const sortedAchs = [...ACHIEVEMENTS].sort((a, b) => {
     const aU = unlockedSet.has(a.id) ? 1 : 0;
     const bU = unlockedSet.has(b.id) ? 1 : 0;
     if (aU !== bU) return bU - aU;
-    const rarityOrder = { legendary: 0, epic: 1, rare: 2, common: 3 };
-    return rarityOrder[a.rarity] - rarityOrder[b.rarity];
+    const rarityOrder = { legendary: 0, epic: 1, rare: 2, uncommon: 3, common: 4 };
+    return (rarityOrder[a.rarity] ?? 99) - (rarityOrder[b.rarity] ?? 99);
   });
 
-  const unlockedCount = unlocked.length;
+  const unlockedCount = unlocked.filter(id => catalogIds.has(id)).length;
   const total = ACHIEVEMENTS.length;
   const progressPct = Math.round((unlockedCount / total) * 100);
 
@@ -109,7 +110,7 @@ export default function AchievementsPanel() {
       <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3">
         {sortedAchs.map(ach => {
           const isUnlocked = unlockedSet.has(ach.id);
-          const rarity = RARITY_COLORS[ach.rarity];
+          const rarity = RARITY_COLORS[ach.rarity] ?? RARITY_COLORS.common;
           const hasStory = !!ach.storyId;
 
           return (

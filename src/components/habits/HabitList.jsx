@@ -380,7 +380,7 @@ export default function HabitList() {
                       : 'text-quest-textMuted border-quest-border/50 bg-black/20'
                       }`}>
                       {isSelectedHabitDoneToday
-                        ? 'Este hábito ya se completó hoy. Al repetirlo ganas puntos y mejoras multiplicador, pero no suma misión diaria ya completada.'
+                        ? 'Este hábito ya se completó hoy. Al repetirlo ganas puntos, mejoras el multiplicador y sumas minutos a la misión diaria.'
                         : weeklyTargetMet
                           ? 'Ya alcanzaste el objetivo esta semana. Puedes seguir completando para ganar más puntos y mejorar tu multiplicador.'
                           : 'Completa este hábito para ganar puntos y mejorar su multiplicador.'}

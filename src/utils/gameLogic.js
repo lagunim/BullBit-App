@@ -151,6 +151,14 @@ export function makeHistoryEntry(status, minutes = null) {
   return { status, minutes: value };
 }
 
+/** Deriva el estado del día a partir de los minutos acumulados. */
+export function statusFromMinutes(totalMinutes, baseMinutes) {
+  if (!Number.isFinite(totalMinutes) || totalMinutes <= 0) return 'partial';
+  if (!Number.isFinite(baseMinutes) || totalMinutes < baseMinutes) return 'partial';
+  if (totalMinutes > baseMinutes) return 'over';
+  return 'completed';
+}
+
 /**
  * Obtiene la fecha de ayer en formato YYYY-MM-DD.
  * Útil para comparaciones y cálculos de rachas.
