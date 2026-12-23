@@ -451,6 +451,33 @@ export async function saveHabitEntries(userId, entries) {
   if (error) console.error('[db] saveHabitEntries:', error.message);
 }
 
+/**
+ * Elimina entradas concretas del historial de un usuario.
+ *
+ * @param {string} userId - ID del usuario
+ * @param {Array<{ habitId: string, date: string }>} entries
+ */
+export async function deleteHabitHistoryEntries(userId, entries) {
+  if (!userId || !entries?.length) return;
+
+  const byHabit = new Map();
+  for (const entry of entries) {
+    if (!entry?.habitId || !entry?.date) continue;
+    if (!byHabit.has(entry.habitId)) byHabit.set(entry.habitId, []);
+    byHabit.get(entry.habitId).push(entry.date);
+  }
+
+  for (const [habitId, dates] of byHabit) {
+    const { error } = await supabase
+      .from('habit_history')
+      .delete()
+      .eq('user_id', userId)
+      .eq('habit_id', habitId)
+      .in('date', dates);
+    if (error) console.error('[db] deleteHabitHistoryEntries:', error.message);
+  }
+}
+
 // ════════════════════════════════════════════════════════════════════════
 // INVENTARIO
 // ════════════════════════════════════════════════════════════════════════

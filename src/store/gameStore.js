@@ -17,6 +17,8 @@ import {
   getMonthStart,
   getMonthEnd,
   getWeekCompletions,
+  getWeeklyTimesFailDates,
+  compactWeeklyTimesFailHistory,
   getHabitMultiplierCap,
   hasPermanentMultiplierGem,
   hasDynamicMultiplierCap,
@@ -38,6 +40,7 @@ import {
   deleteHabit as dbDeleteHabit,
   saveHabitEntry,
   saveHabitEntries,
+  deleteHabitHistoryEntries,
   saveInventory,
   saveActiveEffects,
   saveAchievements,
@@ -770,7 +773,9 @@ const useGameStore = create(
 
       const message = reward
         ? `Has recibido: ${reward.icon} ${reward.name}`
-        : `${item.icon} ${item.name} activado${targetName ? `: ${targetName}` : ''}.`;
+        : itemId === 'xp_scroll'
+          ? '📜 Pergamino de Sinergia activado durante 48 horas. Pulsa el icono del pergamino para ver el porcentaje extra.'
+          : `${item.icon} ${item.name} activado${targetName ? `: ${targetName}` : ''}.`;
       state._pushNotification('item_use', message, reward?.id ?? null);
       return true;
     },
@@ -1075,7 +1080,7 @@ const useGameStore = create(
 
       // Los puntos de actividad ya se entregaron al registrar cada hábito.
       // Redondear únicamente el extra, una vez para todo el periodo.
-      const { ids, percent, bonus } = getSynergyReward(scroll);
+      const { percent, bonus } = getSynergyReward(scroll);
       const { finalLevel, finalPoints, rewards } = resolveJourneyProgress({
         level: state.level,
         points: state.points,
@@ -1102,8 +1107,11 @@ const useGameStore = create(
           if (reward.story) saveStory(uid, reward.journeyNumber, reward.story.id).catch(() => {});
         }
       }
-      const names = ids.map(id => state.habits.find(h => h.id === id)?.name ?? 'Hábito eliminado');
-      get()._pushNotification('item', `Pergamino de Sinergia: ${names.join(', ') || 'sin hábitos completados'}. +${percent} %: ${bonus} puntos adicionales.`, 'xp_scroll');
+      get()._pushNotification(
+        'item',
+        `Pergamino de Sinergia terminado. Extra acumulado: +${percent} %. Has obtenido ${bonus} puntos gracias al objeto.`,
+        'xp_scroll',
+      );
       if (bonus) get()._checkAchievements();
     },
 
@@ -1115,8 +1123,10 @@ const useGameStore = create(
       const monday = getWeekStart(today);
       const periods = [];
       const habits = [...state.habits];
-      const history = { ...state.history };
+      const compacted = compactWeeklyTimesFailHistory(habits, state.history, today);
+      const history = { ...compacted.history };
       const entries = [];
+      const deleted = compacted.deleted;
       let effects = state.activeEffects;
       let hasWeeklyTargets = false;
 
@@ -1164,7 +1174,8 @@ const useGameStore = create(
           misses = weeklyTimesTarget - completed - alreadyFailed;
         }
         if (misses <= 0) continue;
-        for (const day of weeklyTimesTarget ? dates : [end]) {
+        const failDays = weeklyTimesTarget ? getWeeklyTimesFailDates(habits[index], history, end) : [end];
+        for (const day of failDays) {
           if (getHistoryStatus(history[day]?.[id])) continue;
           history[day] = { ...history[day], [id]: makeHistoryEntry('failed') };
           entries.push({ habitId: id, date: day, status: 'failed', minutes: null });
@@ -1177,17 +1188,18 @@ const useGameStore = create(
         }
       }
 
-      const changed = entries.length || effects !== state.activeEffects || habits.some((h, i) => h !== state.habits[i]);
+      const changed = entries.length || deleted.length || effects !== state.activeEffects || habits.some((h, i) => h !== state.habits[i]);
       if (!changed && !hasWeeklyTargets) return;
       set({ habits, history, activeEffects: effects, ...(hasWeeklyTargets && { lastWeeklyProcessDate: monday }) });
       const uid = state._userId;
       if (uid && changed) {
         saveHabits(uid, habits).catch(() => {});
         if (entries.length) saveHabitEntries(uid, entries).catch(() => {});
+        if (deleted.length) deleteHabitHistoryEntries(uid, deleted).catch(() => {});
         if (effects !== state.activeEffects) saveActiveEffects(uid, effects).catch(() => {});
       }
       // El recálculo persiste también la fecha de revisión, aunque no haya fallos.
-      if (hasWeeklyTargets || entries.length) state._recalcGlobalStreak();
+      if (hasWeeklyTargets || entries.length || deleted.length) state._recalcGlobalStreak();
       if (hasWeeklyTargets && changed) {
         state._pushNotification('weekly_review', 'Resumen semanal de hábitos procesado');
       } else if (entries.length) {

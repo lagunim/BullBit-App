@@ -848,6 +848,80 @@ export function getWeekCompletions(habitId, history, dateStr) {
 }
 
 /**
+ * Fechas de una semana (lunes-domingo) en YYYY-MM-DD.
+ *
+ * @param {string} dateStr - Cualquier día de la semana
+ * @returns {string[]}
+ */
+function getWeekDateKeys(dateStr) {
+  const weekStart = getWeekStart(dateStr);
+  return Array.from({ length: 7 }, (_, i) => shiftDateKey(weekStart, i));
+}
+
+/**
+ * Días que deben quedar como fallo al cerrar una semana de un hábito N veces.
+ * Marca tantas faltas como completaciones faltan, siempre en los últimos
+ * días no completados de la semana (desde el alta del hábito).
+ *
+ * @param {Object} habit
+ * @param {Object} history
+ * @param {string} dateStr - Cualquier día de la semana
+ * @returns {string[]}
+ */
+export function getWeeklyTimesFailDates(habit, history, dateStr) {
+  const target = Number(habit?.weeklyTimesTarget);
+  if (!habit?.id || !Number.isFinite(target) || target <= 0) return [];
+
+  const createdKey = getHabitCreatedKey(habit, history);
+  const weekDates = getWeekDateKeys(dateStr).filter(day => !createdKey || day >= createdKey);
+  const completions = getWeekCompletions(habit.id, history, dateStr);
+  const misses = Math.max(0, target - completions);
+  if (misses <= 0) return [];
+
+  const uncompleted = weekDates.filter(day => !isValidHistoryEntry(history?.[day]?.[habit.id]));
+  return uncompleted.slice(-misses);
+}
+
+/**
+ * Recorta fallos de más en semanas ya cerradas de hábitos N veces/semana.
+ * Conserva solo los últimos días no completados que corresponden a las faltas.
+ * No añade fallos nuevos ni modifica hábitos o penalizaciones.
+ *
+ * @param {Object[]} habits
+ * @param {Object} history
+ * @param {string} [todayKey]
+ * @returns {{ history: Object, deleted: Array<{ habitId: string, date: string }> }}
+ */
+export function compactWeeklyTimesFailHistory(habits, history, todayKey = getTodayKey()) {
+  const next = { ...(history ?? {}) };
+  const deleted = [];
+
+  for (const habit of habits ?? []) {
+    if (!habit?.weeklyTimesTarget) continue;
+
+    const createdKey = getHabitCreatedKey(habit, next);
+    if (!createdKey) continue;
+
+    let weekStart = getWeekStart(createdKey);
+    while (getWeekEnd(weekStart) < todayKey) {
+      const keep = new Set(getWeeklyTimesFailDates(habit, next, weekStart));
+      for (const day of getWeekDateKeys(weekStart)) {
+        if (createdKey && day < createdKey) continue;
+        if (getHistoryStatus(next[day]?.[habit.id]) !== 'failed' || keep.has(day)) continue;
+
+        const dayMap = { ...next[day] };
+        delete dayMap[habit.id];
+        next[day] = dayMap;
+        deleted.push({ habitId: habit.id, date: day });
+      }
+      weekStart = shiftDateKey(weekStart, 7);
+    }
+  }
+
+  return { history: next, deleted };
+}
+
+/**
  * Obtiene la racha actual de un hábito específico basándose en el historial.
  * Esto asegura que la racha mostrada sea la real hasta hoy, incluso si no se ha
  * procesado el fallo automático todavía.

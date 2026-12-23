@@ -12,7 +12,7 @@
  */
 import { useState } from 'react';
 import useGameStore from '../../store/gameStore.js';
-import { getDateKey, getHabitCreatedKey, getHistoryStatus } from '../../utils/gameLogic.js';
+import { getDateKey, deriveHabitDayStatus } from '../../utils/gameLogic.js';
 import EditHabitModal from './EditHabitModal.jsx';
 import HabitHistoryDetail, { HISTORY_STATUS_STYLE as STATUS_STYLE } from './HabitHistoryDetail.jsx';
 
@@ -31,32 +31,8 @@ export default function HabitHistory() {
   const isCompletedStatus = (status) =>
     status === 'completed' || status === 'partial' || status === 'over';
 
-  function getCreatedKey(habit) {
-    return getHabitCreatedKey(habit, history);
-  }
-
-  // Deriva el estado de un hábito en una fecha específica
-  // Maneja casos especiales: antes de creación, futuro, hábitos semanales
-  const deriveStatus = (date, habit) => {
-    const habitId = habit.id;
-    const rawStatus = getHistoryStatus(history[date]?.[habitId]) ?? 'none';
-    const isToday = date === todayKey;
-    const isFuture = date > todayKey;
-    const createdKey = getCreatedKey(habit);
-    const isBeforeCreation = createdKey && date < createdKey;
-
-    if (isBeforeCreation) {
-      return 'none';
-    }
-
-    if (rawStatus === 'none' && !isToday && !isFuture) {
-      if (habit.weeklyTimesTarget) {
-        return 'none';
-      }
-      return 'failed';
-    }
-    return rawStatus;
-  };
+  // Diario persistido: los hábitos semanales no infieren fallo en días vacíos.
+  const deriveStatus = (date, habit) => deriveHabitDayStatus(habit, date, history, todayKey);
 
   function closeDetailModal() {
     setDetailHabit(null);
@@ -126,42 +102,39 @@ export default function HabitHistory() {
         </div>
 
         <div className="flex flex-col gap-1.5">
-          {habits.map(habit => {
-            const createdKey = getCreatedKey(habit);
-            return (
+          {habits.map(habit => (
+            <div
+              key={habit.id}
+              className="grid items-center"
+              style={{ gridTemplateColumns: 'minmax(0, 12rem) repeat(7, minmax(0, 1fr))' }}
+            >
               <div
-                key={habit.id}
-                className="grid items-center"
-                style={{ gridTemplateColumns: 'minmax(0, 12rem) repeat(7, minmax(0, 1fr))' }}
+                className="text-[10px] uppercase font-pixel tracking-tighter leading-tight sticky left-0 z-10 bg-quest-panel px-2"
+                style={{
+                  WebkitLineClamp: 2,
+                  WebkitBoxOrient: 'vertical',
+                  display: '-webkit-box',
+                  overflow: 'hidden',
+                }}
               >
-                <div
-                  className="text-[10px] uppercase font-pixel tracking-tighter leading-tight sticky left-0 z-10 bg-quest-panel px-2"
-                  style={{
-                    WebkitLineClamp: 2,
-                    WebkitBoxOrient: 'vertical',
-                    display: '-webkit-box',
-                    overflow: 'hidden',
-                  }}
-                >
-                  {habit.emoji} {habit.name}
-                </div>
-                {dates.map(d => {
-                  const status = deriveStatus(d, habit);
-                  const s = STATUS_STYLE[status] ?? STATUS_STYLE.none;
-                  const isToday = d === todayKey;
-                  return (
-                    <div key={d} className="flex items-center justify-center px-1 py-1">
-                      <div
-                        className={`aspect-square w-full flex items-center justify-center text-xs border transition-all ${s.bg} ${s.border} ${s.text} ${isToday && status === 'none' ? 'animate-pulse scale-110 border-quest-cyan' : ''}`}
-                      >
-                        {s.symbol}
-                      </div>
-                    </div>
-                  );
-                })}
+                {habit.emoji} {habit.name}
               </div>
-            );
-          })}
+              {dates.map(d => {
+                const status = deriveStatus(d, habit);
+                const s = STATUS_STYLE[status] ?? STATUS_STYLE.none;
+                const isToday = d === todayKey;
+                return (
+                  <div key={d} className="flex items-center justify-center px-1 py-1">
+                    <div
+                      className={`aspect-square w-full flex items-center justify-center text-xs border transition-all ${s.bg} ${s.border} ${s.text} ${isToday && status === 'none' ? 'animate-pulse scale-110 border-quest-cyan' : ''}`}
+                    >
+                      {s.symbol}
+                    </div>
+                  </div>
+                );
+              })}
+            </div>
+          ))}
         </div>
       </div>
 
